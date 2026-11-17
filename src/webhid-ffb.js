@@ -6,8 +6,12 @@ const pid = n => 0xf0000 | n;
 function reports(collections, kind, found = new Map()) {
   for (const c of collections || []) {
     for (const r of c[kind] || []) {
-      const bits = r.items.reduce((n, i) => n + i.reportSize * i.reportCount, 0);
-      if (!found.has(r.reportId) || bits > found.get(r.reportId).bits) found.set(r.reportId, { ...r, bits });
+      let bits = 0, dataBits = 0;
+      for (const item of r.items) {
+        bits += item.reportSize * item.reportCount;
+        if (!item.isConstant) dataBits = bits;
+      }
+      if (!found.has(r.reportId) || bits > found.get(r.reportId).bits) found.set(r.reportId, { ...r, bits, dataBits });
     }
     reports(c.children, kind, found);
   }
@@ -26,7 +30,10 @@ function fields(report) {
   return result;
 }
 function has(table, id, bytes, checks) {
-  const r=table.get(id); if (!r || r.bits !== bytes*8) return false;
+  const r=table.get(id);
+  // Windows pads short reports to the collection's maximum length. The
+  // payload still has to end in the same byte, with only constant bits after it.
+  if (!r || r.bits % 8 || r.bits < bytes*8 || Math.ceil(r.dataBits/8) !== bytes) return false;
   const fs=fields(r);
   return checks.every(([usage,offset,size,min,max])=>fs.some(f=>f.usage===usage&&f.offset===offset&&f.size===size&&(min===undefined||f.min===min)&&(max===undefined||f.max===max)));
 }
@@ -45,11 +52,19 @@ function supported(device) {
     has(features,18,4,[[pid(0x22),0,8,1,10],[pid(0x8c),8,8]]) &&
     has(features,19,4,[[pid(0x80),0,16]]);
 }
+function hasConditionTypes(table, id, bytes, offset) {
+  const usages = [pid(0x41), pid(0x43)];
+  if (has(table,id,bytes,usages.map(usage=>[usage,offset,8,1,11]))) return true;
+  // Windows can expose the array's maximum as its minimum and zero as its
+  // maximum. Accept that representation only in the padded report.
+  return table.get(id)?.bits > bytes*8 && has(table,id,bytes,usages.map(usage=>[usage,offset,8,11,0]));
+}
 function conditionsSupported(device) {
   const outs=reports(device.collections,'outputReports'), features=reports(device.collections,'featureReports');
   return supported(device) &&
-    has(outs,1,21,[[pid(0x41),8,8,1,11],[pid(0x43),8,8,1,11],[0x10030,96,1]]) &&
-    has(features,17,3,[[pid(0x41),0,8,1,11],[pid(0x43),0,8,1,11]]) &&
+    has(outs,1,21,[[0x10030,96,1]]) &&
+    hasConditionTypes(outs,1,21,8) &&
+    hasConditionTypes(features,17,3,0) &&
     has(outs,3,14,[[pid(0x22),0,8,1,10],[pid(0x23),8,4,0,3],[pid(0x60),16,16,-32768,32767],
       [pid(0x61),32,16,-32768,32767],[pid(0x62),48,16,-32768,32767],
       [pid(0x63),64,16,0,32767],[pid(0x64),80,16,0,32767],[pid(0x65),96,16,0,32767]]);
@@ -98,9 +113,13 @@ class MozaHidFfb {
     });
   }
   get available() { return typeof navigator!=='undefined' && !!navigator.hid && typeof window!=='undefined' && window.isSecureContext; }
-  async allocate(type) {
+  async allocate(type, featureBytes) {
     const device=this.device;
-    await device.sendFeatureReport(17,new Uint8Array([type,0,0]));
+    // Chromium pads Windows output reports itself, but passes feature writes
+    // through at the requested size. Include the descriptor's zero padding.
+    const create = new Uint8Array(featureBytes);
+    create[0] = type;
+    await device.sendFeatureReport(17,create);
     let block;
     for (let attempt=0; attempt<3; attempt++) {
       try { block=loadedBlock(await device.receiveFeatureReport(18)); break; }
@@ -124,19 +143,21 @@ class MozaHidFfb {
     try {
       const devices=silent?await navigator.hid.getDevices():await navigator.hid.requestDevice({filters:[{vendorId:VENDOR,productId:PRODUCT}]});
       const device=devices.find(supported);
-      if (!device && silent) return false;
-      if (!device) throw new Error('No supported Moza R3 FFB interface was selected. Other wheel layouts can use the local bridge.');
+      if (!devices.length && silent) return false;
+      if (!devices.length) throw new DOMException('No wheel selected.', 'NotFoundError');
+      if (!device) throw new Error('The selected Moza R3 does not expose the supported FFB reports. Use the local SDL2 bridge.');
       if (this.device) await this.disconnect();
       this.device=device;
+      const featureBytes = reports(device.collections, 'featureReports').get(17).bits / 8;
       if (!device.opened) await device.open();
       await device.sendReport(12,new Uint8Array([8])); // PID reset, then stop all, matching the kernel's PID initialization
       await new Promise(resolve=>setTimeout(resolve,60));
       await device.sendReport(12,new Uint8Array([4]));
       await device.receiveFeatureReport(19);
-      this.block=await this.allocate(1);
+      this.block=await this.allocate(1, featureBytes);
       this.conditionError=''; this.conditions=false;
       if (conditionsSupported(device)) {
-        try { await this.allocate(9); await this.allocate(11); this.conditions=true; }
+        try { await this.allocate(9, featureBytes); await this.allocate(11, featureBytes); this.conditions=true; }
         catch (error) {
           for (const effect of this.effects.slice(1)) await device.sendReport(11,new Uint8Array([effect.block]));
           this.effects=this.effects.slice(0,1);
@@ -146,7 +167,10 @@ class MozaHidFfb {
       await device.sendReport(13,new Uint8Array([255]));
       await device.sendReport(12,new Uint8Array([1]));
       this.ready=true; // connection never starts an effect; the player must explicitly enable FFB
-    } catch (error) { await this.disconnect(); throw error; }
+    } catch (error) {
+      try { await this.disconnect(); } catch (_) { /* Preserve the connection error if closing also failed. */ }
+      throw error;
+    }
     finally { this.connecting=false; }
   }
   matches(wheel, devices) {

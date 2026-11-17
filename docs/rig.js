@@ -139,7 +139,8 @@ class RigControls {
     this.outputLimit=MAX_FORCE; this.gain=1; this.damping=0; this.friction=0; this.smoothing=1000/(2*Math.PI*12); this.clipped=false; this.bridgeAdvanced=false;
     this.bridge = false; this.updated = 0; this.feedbackAt = 0; this.prev = {}; this.force = 0; this.active = false; this.error = '';
     this.suspended = false;
-    this.hid = new MozaHidFfb(error => { this.error = error; this.stop(); });
+    this.hidError = '';
+    this.hid = new MozaHidFfb(error => { this.hidError = error; this.stop(); });
     this.settingsStatus='Rig settings save automatically in this browser.';
     try {
       const saved=JSON.parse(localStorage.getItem('apexgp.rig.v1'));
@@ -187,9 +188,8 @@ class RigControls {
       if (!this.bridge && this.hid.ready) { this.stop(); await this.hid.disconnect(); }
       this.devices = data.devices; this.error = data.error || ''; this.updated = performance.now(); this.bridge = true; this.bridgeAdvanced=data.feedbackVersion===2;
     } catch (e) {
-      if (this.bridge) this.stop();
+      if (this.bridge) { this.stop(); this.error = e.message; }
       this.devices = []; this.bridge = false;
-      if (!this.hid.ready) this.error = 'Local bridge unavailable. Connect browser FFB for a Moza R3, or start the local bridge.';
     } finally {
       clearTimeout(timeout);
       setTimeout(() => this.poll(), this.bridge ? 16 : 2000);
@@ -234,15 +234,20 @@ class RigControls {
   // silence(): no torque now, but stay armed (pause, menu, restart). stop(): also disarm (errors, setup and safety changes).
   silence() { this.force = 0; this.clipped=false; this.active = false; this.hid.stop(); }
   stop() { this.silence(); this.ffb = false; }
+  async connectBrowserFfb(silent = false) {
+    try { await this.hid.connect(silent); this.hidError = ''; }
+    catch (error) {
+      this.hidError = error.name === 'NotFoundError' ? 'No wheel selected. Click Connect browser FFB to try again.' : error.message;
+    }
+    return this.hid.ready;
+  }
   // Reopen the wheel the player turned FFB on for: silently if Chrome already granted it, otherwise (ask, from a click)
   // through Chrome's device chooser, at most once per page load. Resolves true when browser FFB is connected.
   async reconnect(ask = false) {
     if (this.hid.ready) return true;
     if (!this.ffbWanted || !this.enabled || this.bridge || !this.hid.available || this.hid.connecting || (ask && this.askedHid)) return false;
     if (ask) this.askedHid = true;
-    try { await this.hid.connect(!ask); this.error = ''; }
-    catch (e) { this.error = e.name === 'NotFoundError' ? 'No wheel selected. Connect browser FFB in Sim rig settings when ready.' : e.message + ' On Linux, check HID device access permissions.'; }
-    return this.hid.ready;
+    return this.connectBrowserFfb(!ask);
   }
   save() {
     this.profile.enabled=this.enabled; this.profile.ffbWanted=this.ffbWanted;
@@ -368,15 +373,18 @@ class RigControls {
     const reset = make('button', 'Clear wheel calibration'); reset.type = 'button'; reset.className = 'opt';
     reset.onclick = () => { this.stop(); this.profile = { feedback: this.profile.feedback }; this.save(); signature = ''; refresh(); };
     card('FORCE FEEDBACK', 'Optional. Steering torque needs a connected wheelbase.');
-    const warn = make('p', 'Wheel and force-feedback support has only been tested with a Moza R3 on Linux. Other wheels and systems may behave differently. Start with low FFB strength.'); warn.className = 'rig-warn';
+    const warn = make('p', 'Start with low FFB strength.'); warn.className = 'rig-warn';
     const connectHid = make('button', 'Connect browser FFB'); connectHid.type = 'button'; connectHid.className = 'opt';
+    const feedbackStatus = make('p'); feedbackStatus.setAttribute('role', 'status');
     connectHid.onclick = async () => {
       this.stop();
-      try { if (this.hid.ready) await this.hid.disconnect(); else await this.hid.connect(); this.error = ''; }
-      catch (e) { this.error = e.name === 'NotFoundError' ? 'No wheel selected. You can connect it when ready.' : e.message + ' On Linux, check HID device access permissions.'; }
+      if (this.hid.ready) {
+        try { await this.hid.disconnect(); this.hidError = ''; }
+        catch (error) { this.hidError = error.message; }
+      } else await this.connectBrowserFfb();
       refresh();
     };
-    make('p', 'Browser FFB works in desktop Chrome/Edge. Other wheelbases can use the local bridge. Steering FFB ON is remembered: the wheel reconnects by itself, and Chrome asks once if it needs permission.');
+    make('p', 'Apex GP supports Moza R3 browser FFB in desktop Chrome and Edge. Use the local SDL2 bridge for other wheelbases or if the browser cannot connect.');
     const ffb = make('button', 'Steering FFB: OFF'); ffb.type = 'button'; ffb.className = 'opt';
     ffb.onclick = () => { if(this.ffb)this.stop(); else this.ffb=true; this.ffbWanted=this.ffb; this.save(); ffb.textContent = 'Steering FFB: ' + (this.ffb ? 'ON' : 'OFF'); };
     const saveFeedback = () => this.save();
@@ -460,12 +468,21 @@ class RigControls {
       const input = mappedInput(this.profile, devices), wheel = devices.find(d => this.profile.steer && d.key === this.profile.steer.device);
       const names = devices.map(d => d.name).join(', ');
       const nextStatus = (devices.length ? 'Detected: ' + names : 'No wheel detected. Connect it and move a control.') +
-        (input ? ' · Calibration ready.' : ' · Calibration required.') + (this.bridge ? ' · Local bridge connected.' : this.hid.ready ? ' · Browser FFB connected to ' + this.hid.device.productName + '.' : ' · Browser input. Connect browser FFB or use the local bridge for steering torque.') + (this.error ? ' ' + this.error : '');
+        (input ? ' · Calibration ready.' : ' · Calibration required.');
       if (nextStatus !== lastStatus) { status.textContent = nextStatus; lastStatus = nextStatus; }
       connectHid.disabled = this.hid.connecting || this.bridge || !!this.wizard || !this.hid.available;
       connectHid.textContent = this.hid.connecting ? 'Connecting browser FFB…' : this.hid.ready ? 'Disconnect browser FFB' : this.hid.available ? 'Connect browser FFB' : 'Browser FFB needs Chrome/Edge';
-      ffb.disabled = !!this.wizard || !(this.ffbAvailable(wheel, devices) && input);
-      ffb.textContent = 'Steering FFB: ' + (this.ffb ? 'ON' : 'OFF') + (wheel && !this.ffbAvailable(wheel, devices) ? ' (not connected for this wheel)' : '');
+      const feedbackAvailable = this.ffbAvailable(wheel, devices);
+      ffb.disabled = !!this.wizard || !(feedbackAvailable && input);
+      ffb.textContent = 'Steering FFB: ' + (this.ffb ? 'ON' : 'OFF') + (wheel && !feedbackAvailable ? ' (not connected for this wheel)' : '');
+      let message = this.bridge ? this.error || 'Local SDL2 bridge connected.' : this.hidError || (this.hid.ready ? '' : this.error);
+      if (!message && this.hid.ready) {
+        message = 'Browser FFB connected to ' + this.hid.device.productName + '.';
+        if (!input) message += ' Finish the input walkthrough to enable steering FFB.';
+        else if (!feedbackAvailable) message += ' Steering must be calibrated to one uniquely detected Moza R3.';
+      }
+      if (feedbackStatus.textContent !== message) feedbackStatus.textContent = message;
+      feedbackStatus.hidden = !message;
       for (const { key, live, points } of rows) {
         const b = this.profile[key], v = axis(b, devices);
         live.textContent = (v === null ? 'Disconnected / unbound' : 'Raw ' + v.toFixed(3)) + ' · ' + points.map(p => p + ': ' + (b && Number.isFinite(b[p]) ? b[p].toFixed(2) : '—')).join(' / ') +

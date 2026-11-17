@@ -8,7 +8,7 @@ class FakeDevice {
   async open(){this.opened=true;}
   async close(){this.opened=false;}
   async sendReport(id,data){this.calls.push({kind:'out',id,data:Array.from(data)});if(this.hold){const hold=this.hold;this.hold=null;await hold;} if(this.fail)throw Error('USB write failed');}
-  async sendFeatureReport(id,data){this.calls.push({kind:'feature',id,data:Array.from(data)});this.allocating=data[0];}
+  async sendFeatureReport(id,data){if(this.featureBytes)assert.equal(data.length,this.featureBytes);this.calls.push({kind:'feature',id,data:Array.from(data)});this.allocating=data[0];}
   async receiveFeatureReport(id){this.calls.push({kind:'read',id});return new DataView(Uint8Array.from(id===18?(this.denyType===this.allocating?[18,0,2,0,0]:[18,this.nextBlock++,1,0,0]):[19,0,64,10,1]).buffer);}
 }
 (async()=>{
@@ -17,9 +17,26 @@ class FakeDevice {
   const changedCondition=clone(fixture);changedCondition.collections[0].outputReports.find(r=>r.reportId===3).items[2].reportSize=8;
   assert(supported(changedCondition)&&!conditionsSupported(changedCondition),'unknown condition layout retains constant force only');
   const windows=clone(fixture);
-  for(const kind of ['outputReports','featureReports'])for(const r of windows.collections[0][kind])for(const i of r.items)if(i.isArray)i.usages.reverse();
-  assert(supported(windows),'Windows array usage order must not change report selectors');
+  // Windows 11 on the connected R3 exposes 50 output bytes and 17 feature bytes, excluding the report ID.
+  for (const [kind, bytes] of [['outputReports', 50], ['featureReports', 17]]) {
+    for (const report of windows.collections[0][kind]) {
+      for (const item of report.items) {
+        if (!item.isArray) continue;
+        item.usages.reverse();
+        if (item.usages.includes(0xf0041)) {
+          item.logicalMinimum = 11;
+          item.logicalMaximum = 0;
+        }
+      }
+      const bits = report.items.reduce((total, item) => total + item.reportSize * item.reportCount, 0);
+      report.items.push({isConstant:true, reportSize:bytes * 8 - bits, reportCount:1});
+    }
+  }
+  assert(supported(windows),'Windows selector order and report padding must be accepted');
   assert(conditionsSupported(windows));
+  const extraField=clone(windows).collections;
+  extraField[0].outputReports.find(r=>r.reportId===5).items.at(-1).isConstant=false;
+  assert(!supported({...windows,collections:extraField}),'reject an active field after the expected payload');
   const incompatible=clone(fixture);incompatible.collections[0].outputReports.find(r=>r.reportId===5).items[1].reportSize=8;
   assert(!supported(incompatible),'reject changed firmware layout before output');
   assert(!supported({...fixture,productId:2}),'do not assume R9 has the R3 layout');
@@ -59,6 +76,7 @@ class FakeDevice {
   const hid=new MozaHidFfb(message=>{error=message;});await hid.connect();
   assert(hid.ready);assert.deepEqual(filters,[{vendorId:0x346e,productId:5}]);
   assert(hid.conditions);assert.deepEqual(hid.effects.map(e=>e.type),[1,9,11]);
+  assert(device.calls.filter(c=>c.kind==='feature').every(c=>c.data.length===3),'unpadded descriptor uses native feature length');
   assert(!device.calls.some(c=>c.id===10),'connecting must not start a force effect');
   const pads=[{key:'r3',name:'Gudsen R3 Racing Wheel and Pedals (Vendor: 346e Product: 0005)'}];
   assert(hid.matches(pads[0],pads));assert(!hid.matches({key:'other',name:'Xbox'},pads));
@@ -104,8 +122,16 @@ class FakeDevice {
   assert(!selected[0].calls.some(c=>c.id===10),'optional allocation failure never starts torque');
   await hid.disconnect();
   selected=[new FakeDevice()];await hid.connect();disconnects.forEach(fn=>fn({device:selected[0]}));assert(!hid.ready);assert(error.includes('disconnected'));
-  selected=[{...fixture,productId:2}];await assert.rejects(hid.connect(),/No supported/);
-  selected=[];await assert.rejects(hid.connect(),/No supported/);
+  const windowsDevice=new FakeDevice();
+  windowsDevice.collections=windows.collections;
+  windowsDevice.featureBytes=17;
+  selected=[windowsDevice];await hid.connect();
+  assert(hid.ready&&hid.conditions);
+  assert.deepEqual(windowsDevice.calls.filter(c=>c.kind==='feature').map(c=>c.data),[1,9,11].map(type=>[type,...Array(16).fill(0)]));
+  assert(!windowsDevice.calls.some(c=>c.id===10),'padded Windows connection must not start a force effect');
+  await hid.disconnect();
+  selected=[{...fixture,productId:2}];await assert.rejects(hid.connect(),/does not expose the supported FFB reports/);
+  selected=[];await assert.rejects(hid.connect(),{name:'NotFoundError'});
   { // silent reconnect: reuses a granted wheel without the chooser, and quietly gives up when none is granted
     let asked=0;const granted=[new FakeDevice()];navigator.hid.getDevices=async()=>granted;const rq=navigator.hid.requestDevice;navigator.hid.requestDevice=async o=>{asked++;return rq(o);};
     const quiet=new MozaHidFfb(()=>{});await quiet.connect(true);assert(quiet.ready&&asked===0,'granted wheel reopens silently');await quiet.disconnect();
@@ -113,5 +139,5 @@ class FakeDevice {
     navigator.hid.requestDevice=rq;
   }
   delete global.window;delete global.navigator;
-  console.log('WebHID R3: real descriptor, Windows selector order, finite effects, caps, explicit start, allocation, device matching, in-flight stop, errors and disconnect: PASS');
+  console.log('WebHID R3: real descriptor, Windows report padding and selectors, finite effects, caps, explicit start, allocation, device matching, in-flight stop, errors and disconnect: PASS');
 })().catch(error=>{console.error(error);process.exitCode=1;});
