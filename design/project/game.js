@@ -8,15 +8,15 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const ENGINE_URL = typeof document !== 'undefined' && document.currentScript ? document.currentScript.src : '';
 
 const ARTICULATED_COCKPITS = {
-  alpine: { presentation: 'a526-articulated-v1', prefix: 'A526', driver: 'Alpine A526 articulated steering', shades: [0x22426f, 0xe9e6ed], sleeve: 0x245286 },
-  racingbulls: { presentation: 'vcarb03-articulated-v1', prefix: 'VCARB03', driver: 'Racing Bulls VCARB 03 articulated steering', shades: [0x303341, 0x181b25], sleeve: 0x35447c },
-  haas: { presentation: 'vf26-articulated-v1', prefix: 'VF26', driver: 'Haas VF-26 articulated steering', shades: [0x262728, 0x141416], sleeve: 0xd9d9d9 },
-  williams: { presentation: 'fw48-articulated-v1', prefix: 'FW48', driver: 'Williams FW48 articulated steering', shades: [0xefeeee, 0xb7c1ce], sleeve: 0xc6cbd6 },
-  aston: { presentation: 'amr26-articulated-v1', prefix: 'AMR26', driver: 'Aston Martin AMR26 articulated steering', shades: [0x244d46, 0x162b27] },
-  cadillac: { presentation: 'mac26-articulated-v1', prefix: 'MAC26', driver: 'Cadillac MAC-26 articulated steering', shades: [0x42454b, 0x242528] },
-  mclaren: { presentation: 'mcl40-articulated-v1', prefix: 'MCL40', driver: 'McLaren articulated steering' },
-  audi: { presentation: 'r26-articulated-v1', prefix: 'R26', driver: 'Audi R26 articulated steering', shades: [0x494943, 0x30322e] },
-  redbull: { presentation: 'rb22-articulated-v1', prefix: 'RB22', driver: 'Red Bull RB22 articulated steering', shades: [0x263760, 0x1a243c],
+  alpine: { presentation: 'a526-articulated-v1', prefix: 'A526', driver: 'Alpine A526 articulated steering', arms: 'gloves', shades: [0x22426f, 0xe9e6ed], sleeve: 0x245286 },
+  racingbulls: { presentation: 'vcarb03-articulated-v1', prefix: 'VCARB03', driver: 'Racing Bulls VCARB 03 articulated steering', arms: 'gloves', shades: [0x303341, 0x181b25], sleeve: 0x35447c },
+  haas: { presentation: 'vf26-articulated-v1', prefix: 'VF26', driver: 'Haas VF-26 articulated steering', arms: 'gloves', shades: [0x262728, 0x141416], sleeve: 0xd9d9d9 },
+  williams: { presentation: 'fw48-articulated-v1', prefix: 'FW48', driver: 'Williams FW48 articulated steering', arms: 'gloves', shades: [0xefeeee, 0xb7c1ce], sleeve: 0xc6cbd6 },
+  aston: { presentation: 'amr26-articulated-v1', prefix: 'AMR26', driver: 'Aston Martin AMR26 articulated steering', arms: 'gloves', shades: [0x244d46, 0x162b27] },
+  cadillac: { presentation: 'mac26-articulated-v1', prefix: 'MAC26', driver: 'Cadillac MAC-26 articulated steering', arms: 'gloves', shades: [0x42454b, 0x242528] },
+  mclaren: { presentation: 'mcl40-articulated-v1', prefix: 'MCL40', driver: 'McLaren articulated steering', arms: 'gloves' },
+  audi: { presentation: 'r26-articulated-v1', prefix: 'R26', driver: 'Audi R26 articulated steering', arms: 'gloves', shades: [0x494943, 0x30322e] },
+  redbull: { presentation: 'rb22-articulated-v1', prefix: 'RB22', driver: 'Red Bull RB22 articulated steering', arms: 'gloves', shades: [0x263760, 0x1a243c],
     // Red Bull-only race kit. Consumed by createDriver only when present; no extra geometry (material groups + vertex colour).
     sleeve: 0x121a3a,
     sleeveStyle: { roughness: .85, panel: 0x26356e },
@@ -466,7 +466,43 @@ const { wheelFrame } = first;
 const { handAt, fitHandRoute } = motion;
 const { fit, writeSleeve } = sleeve;
 
-function createDriver(T, group, spin, stockDashboard, suitMaterial, gloveShades = [0x161a1e, 0x20232a], risingElbowDegrees = 0, sleeveShade, gloveStyle, sleeveStyle) {
+// Closes the open far end of a TubeGeometry with a flat disc (own vertices, so the rim stays crisp): +radial triangles.
+function capTubeEnd(T, tube, tubular, radial) {
+  const stride = radial + 1, first = tubular * stride;
+  const pos = tube.attributes.position, nrm = tube.attributes.normal, uv = tube.attributes.uv;
+  const center = new T.Vector3(), before = new T.Vector3(), v = new T.Vector3();
+  for (let k = 0; k < radial; k++) {
+    center.add(v.fromBufferAttribute(pos, first + k));
+    before.add(v.fromBufferAttribute(pos, first - stride + k));
+  }
+  center.multiplyScalar(1 / radial); before.multiplyScalar(1 / radial);
+  const axis = center.clone().sub(before).normalize();
+  const n = pos.count;
+  const positions = new Float32Array((n + stride + 1) * 3), normals = new Float32Array((n + stride + 1) * 3), uvs = new Float32Array((n + stride + 1) * 2);
+  positions.set(pos.array); normals.set(nrm.array); uvs.set(uv.array);
+  for (let k = 0; k < stride; k++) {
+    v.fromBufferAttribute(pos, first + k).toArray(positions, (n + k) * 3);
+    axis.toArray(normals, (n + k) * 3);
+  }
+  center.toArray(positions, (n + stride) * 3); axis.toArray(normals, (n + stride) * 3);
+  const index = Array.from(tube.index.array);
+  const a = new T.Vector3().fromArray(positions, n * 3).sub(center), b = new T.Vector3().fromArray(positions, (n + 1) * 3).sub(center);
+  const flip = a.cross(b).dot(axis) < 0;
+  for (let k = 0; k < radial; k++) index.push(n + stride, flip ? n + k + 1 : n + k, flip ? n + k : n + k + 1);
+  const capped = new T.BufferGeometry();
+  capped.setAttribute('position', new T.BufferAttribute(positions, 3));
+  capped.setAttribute('normal', new T.BufferAttribute(normals, 3));
+  capped.setAttribute('uv', new T.BufferAttribute(uvs, 2));
+  capped.setIndex(index);
+  capped.computeBoundingBox();
+  tube.dispose();
+  return capped;
+}
+
+function createDriver(T, group, spin, stockDashboard, suitMaterial, gloveShades = [0x161a1e, 0x20232a], risingElbowDegrees = 0, sleeveShade, gloveStyle, sleeveStyle, armsMode) {
+  // armsMode 'gloves': no sleeves; the gloves stay seated on their grips at every steering angle (built once, then they just turn with the wheel).
+  const glovesOnly = armsMode === 'gloves';
+  const seatedHands = new Map();
   const sleeveMaterial = suitMaterial.clone();
   if (sleeveShade !== undefined) sleeveMaterial.color.setHex(sleeveShade).convertSRGBToLinear();
   // Optional per-team race-kit look; every branch below is skipped when the style objects are absent (other teams unchanged).
@@ -493,6 +529,12 @@ function createDriver(T, group, spin, stockDashboard, suitMaterial, gloveShades 
   const frameOffset = new T.Vector3();
   const arms = [-1, 1].map(side => {
     const label = side < 0 ? 'left' : 'right';
+    if (glovesOnly) {
+      const glove = new T.Group();
+      glove.name = 'MCL40_glove_' + label;
+      spin.add(glove);
+      return { side, sleeve: null, glove };
+    }
     const geometry = new T.BufferGeometry();
     const stride = fit.ringSegments + 1;
     const positions = new T.Float32BufferAttribute(new Float32Array(fit.rings * stride * 3), 3)
@@ -540,12 +582,17 @@ function createDriver(T, group, spin, stockDashboard, suitMaterial, gloveShades 
   function updatePose(angle) {
     const frame = wheelFrame(T, angle).scale(spin.scale);
     for (const { side, sleeve, glove } of arms) {
-      const hand = handAt(T, angle, side);
+      let hand;
+      if (glovesOnly) {
+        // Locked on the grip at every angle: the pose is constant in wheel space, so only the first call builds geometry.
+        hand = seatedHands.get(side);
+        if (!hand) seatedHands.set(side, hand = first.handAt(T, 0, side));
+        else hand = { ...hand, parts: [] };
+      } else hand = handAt(T, angle, side);
       const wrist = hand.wrist.clone().applyMatrix4(frame);
       const cuff = hand.cuff.clone().applyMatrix4(frame);
-      const route = fitHandRoute(T, angle, side, wrist, cuff, null, frameOffset, risingElbowDegrees);
-      writeSleeve(T, sleeve.geometry, route);
-      if (panelRatio) {
+      if (!glovesOnly) writeSleeve(T, sleeve.geometry, fitHandRoute(T, angle, side, wrist, cuff, null, frameOffset, risingElbowDegrees));
+      if (panelRatio && !glovesOnly) {
         // Lighter panel on the upward-facing side of the forearm (soft edge), from the freshly computed normals.
         const normal = sleeve.geometry.attributes.normal, color = sleeve.geometry.attributes.color;
         for (let v = 0; v < color.count; v++) {
@@ -564,11 +611,15 @@ function createDriver(T, group, spin, stockDashboard, suitMaterial, gloveShades 
             attribute.setUsage(T.DynamicDrawUsage);
           }
           let material = gloveMaterials[part.name === 'palm' ? 0 : 1];
+          const bodyIndexCount = part.geometry.index.count;
+          if (glovesOnly && part.name === 'wrist-and-cuff') part.geometry = capTubeEnd(T, part.geometry, 17, 16);
           if (cuffMaterials && part.name === 'wrist-and-cuff') {
             // Same triangles, split along the tube length: navy glove body, red band, thin yellow stripe, red end band.
-            const perSegment = part.geometry.index.count / 17;
-            [[0, 11, 0], [11, 4, 1], [15, 1, 2], [16, 1, 1]].forEach(([from, count, slot]) =>
-              part.geometry.addGroup(from * perSegment, count * perSegment, slot));
+            const perSegment = bodyIndexCount / 17;
+            // Gloves only: the open end faces the driver, so keep it navy (thin red band and yellow stripe mid-cuff, navy cap).
+            (glovesOnly ? [[0, 12, 0], [12, 2, 1], [14, 1, 2], [15, 2, 0]] : [[0, 11, 0], [11, 4, 1], [15, 1, 2], [16, 1, 1]])
+              .forEach(([from, count, slot]) => part.geometry.addGroup(from * perSegment, count * perSegment, slot));
+            if (glovesOnly) part.geometry.addGroup(bodyIndexCount, part.geometry.index.count - bodyIndexCount, 0);
             material = [gloveMaterials[0], ...cuffMaterials];
           }
           const mesh = new T.Mesh(part.geometry, material);
@@ -591,8 +642,7 @@ function createDriver(T, group, spin, stockDashboard, suitMaterial, gloveShades 
   function dispose() {
     dashboard.dispose();
     for (const { sleeve, glove } of arms) {
-      sleeve.removeFromParent();
-      sleeve.geometry.dispose();
+      if (sleeve) { sleeve.removeFromParent(); sleeve.geometry.dispose(); }
       glove.removeFromParent();
       for (const part of glove.children) part.geometry.dispose();
     }
@@ -3175,7 +3225,7 @@ function createSourceWheelProfile(){
         holder.blades = sourceWheelProfile.createBlades();
         group.add(holder.blades.mesh);
       }
-      holder.articulation = mcl40Motion.createDriver(THREE, group, spin, dashTex, suitMat, articulated.shades, profile.risingElbowDegrees, articulated.sleeve, articulated.gloveStyle, articulated.sleeveStyle);
+      holder.articulation = mcl40Motion.createDriver(THREE, group, spin, dashTex, suitMat, articulated.shades, profile.risingElbowDegrees, articulated.sleeve, articulated.gloveStyle, articulated.sleeveStyle, articulated.arms);
     }
     createSurface('driver-display', 'team-driver-lcd', holder.articulation?.dashboard ?? dashTex, THREE.FrontSide);
     group.name = 'team-pov-' + holder.team; group.visible = false;

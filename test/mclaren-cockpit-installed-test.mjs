@@ -24,15 +24,10 @@ const accepted = [];
 function points(array) {
   return Array.from({ length: 17 }, (_, i) => array[Math.floor(i * (array.length - 1) / 16)]);
 }
+// arms:'gloves': no sleeve, and the gloves stay seated on the grip (wheel-local pose of the angle-0 hand) at every steering angle.
 function expected(angle, side) {
-  const hand = handAt(T, angle, side);
-  const frame = wheelFrame(T, angle);
-  const pose = fitHandRoute(T, angle, side, hand.wrist.clone().applyMatrix4(frame),
-    hand.cuff.clone().applyMatrix4(frame), null, new T.Vector3());
-  const sleeve = sleeveGeometry.clone();
-  writeSleeve(T, sleeve, pose);
-  return { shown: [points(sleeve.attributes.position.array), ...hand.parts.map(part => points(part.geometry.attributes.position.array))],
-    seat: hand.seat };
+  const hand = handAt(T, 0, side);
+  return { shown: hand.parts.map(part => points(part.geometry.attributes.position.array)), seat: hand.seat };
 }
 async function photo(name) {
   const { data } = await c.call('Page.captureScreenshot', { format: 'png' });
@@ -85,8 +80,9 @@ try {
         spin:model?.getObjectByName('MCL40_steering_wheel').rotation.x, mirror, lcd:[lcd?.image.width,lcd?.image.height,lcd?.version],
         sides:gloveNames.map(side=>{const glove=model?.getObjectByName('MCL40_glove_'+side);
           const sleeve=model?.getObjectByName('MCL40_sleeve_'+side);
-          const take=geo=>{const a=geo.attributes.position.array;return Array.from({length:17},(_,i)=>a[Math.floor(i*(a.length-1)/16)])};
-          return glove&&{seat:glove.userData.seat, shown:[take(sleeve.geometry),...glove.children.map(part=>take(part.geometry))]};
+          // The wrist-and-cuff tube gains an end cap (extra vertices appended after the 918 tube values); sample only the original tube.
+          const take=(geo,name)=>{let a=geo.attributes.position.array;if(name==='wrist-and-cuff')a=a.slice(0,918);return Array.from({length:17},(_,i)=>a[Math.floor(i*(a.length-1)/16)])};
+          return glove&&{seat:glove.userData.seat, sleeve:!!sleeve, shown:glove.children.map(part=>take(part.geometry,part.name))};
         }),
       };
     }
@@ -120,6 +116,7 @@ try {
     for (const [i, side] of [-1, 1].entries()) {
       const reference = expected(angle, side);
       const measured = actual.sides[i];
+      assert.equal(measured.sleeve, false);
       assert.equal(measured.seat?.rail, reference.seat?.rail);
       assert(Math.abs((measured.seat?.station ?? 0) - (reference.seat?.station ?? 0)) < 1e-8);
       const points = measured.shown.flat(), target = reference.shown.flat();
@@ -160,7 +157,7 @@ try {
   }
   await c.evaluate(`
     cockpitTestGame.graphics(0);cockpitTestGame.camera(2);
-    const actor=cockpitTestGame.scene.getObjectByName('MCL40_sleeve_left');
+    const actor=cockpitTestGame.scene.getObjectByName('MCL40_glove_left').children[0];
     actor.geometry.addEventListener('dispose',()=>window.oldSleeveDisposed=true);
     cockpitTestGame.team('mercedes');
   `);

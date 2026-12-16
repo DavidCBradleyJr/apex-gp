@@ -76,8 +76,10 @@ async function check(){
     assert(Math.abs(left.parent.rotation.x-expected)<1e-6,'Steering mismatch: '+id);
     assert(labels.parent===right.parent,'Label/hand frame mismatch');
     for(const side of ['left','right']){
-     const sleeve=articulated?.getObjectByName('MCL40_sleeve_'+side)||rig.getObjectByName('driver-sleeve-'+side);
      const glove=articulated?.getObjectByName('MCL40_glove_'+side);
+     // Articulated teams use arms:'gloves' (wrist-up gloves, no sleeves): assert the sleeve is absent instead of measuring sleeve-to-cuff distance.
+     if(articulated){assert(!articulated.getObjectByName('MCL40_sleeve_'+side),'Articulated sleeve should not exist with gloves-only arms: '+id);assert(glove&&glove.children.length,'Articulated glove missing: '+id);continue;}
+     const sleeve=rig.getObjectByName('driver-sleeve-'+side);
      const target=glove?articulated.localToWorld(new THREE.Vector3(...glove.userData.cuff)):
        rig.getObjectByName('driver-cuff-target-'+side).getWorldPosition(new THREE.Vector3());
      const p=sleeve.geometry.attributes.position,center=new THREE.Vector3();
