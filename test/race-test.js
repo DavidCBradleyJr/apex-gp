@@ -66,13 +66,17 @@ for (const skill of ['rookie', 'pro', 'elite']) {
   const w = relGap(L, 10, L - 10, L + 10, L - 10, 60); assert(Math.abs(w.rel - 20 / 60) < 1e-9 && w.lapDiff === 0, 'gap wraps across the line');
   assert(relGap(L, 100, 100, 2 * L + 100, L + 100, 60).lapDiff === 1, 'a lap up reads +1');
 }
-// --- the other circuits: one pro race each. The AI was tuned on Kestrel, so the bar here is only that the race works. ---
-for (const def of TRACKS.slice(1)) {
-  const tr = buildTrack(def), race = new Race(tr, new Sim(tr, {}), { laps: 2, skill: 'pro', rnd });
-  let t = 0;
-  while (!race.cars.every(c => c.finished) && t < 500) { race.step(DT, race.player.finished ? null : race.drive(race.player)); t += DT; }
-  const rec = race.cars.reduce((n, c) => n + (c.recovered || 0), 0);
-  console.log(def.id + ':', race.order.map(c => c.pos + ' ' + c.code).join(' | '), ' recoveries', rec);
-  assert(race.cars.every(c => c.finished) && race.over && rec <= 1, def.id + ': every car finishes a race');
+// --- every circuit at every skill: the AI is held to the Kestrel bar everywhere (clean, no recoveries, still overtaking) ---
+// (test/race-ai-circuits.js prints the full table; this is a single seed of it, as the cost is ~1 s per race)
+{
+  const { race: runRace } = require('./race-ai-circuits.js');
+  for (const def of TRACKS) for (const skill of ['rookie', 'pro', 'elite']) {
+    const r = runRace(def, skill, 11);
+    console.log(def.id + ' ' + skill + ': contacts', r.contacts, ' recoveries', r.rec, ' order changes', r.passes, ' player P' + r.pos);
+    assert(r.ok, def.id + ' ' + skill + ': every car finishes a race');
+    assert(r.rec === 0, def.id + ' ' + skill + ': nobody had to be recovered');
+    assert(r.contacts <= 60, def.id + ' ' + skill + ': AI cars do not lean on each other, got ' + r.contacts + ' contact steps');
+    assert(r.passes >= 3, def.id + ' ' + skill + ': the AI still overtakes, got ' + r.passes + ' order changes');
+  }
 }
 console.log('OK');

@@ -660,26 +660,52 @@ class Race {
   // AI decision: where to sit relative to the racing line, and how fast the car ahead lets us go
   drive(me) {
     const sim = me.sim, tr = this.track, corner = tr.corner[sim.idx];
-    let wantD = null, vCap = 1e9, paceCap = 9;
+    let vCap = 1e9, paceCap = 9, passing = false;
+    // gap to keep behind a car: close on an open straight (that is where the tow and DRS earn a pass), wider braking for or
+    // driving through a corner, where a small difference in braking turns into a shunt
+    const ahead = tr.line.v[(sim.idx + Math.round((20 + 1.2 * sim.speed) / tr.ds)) % tr.N] * me.pace;
+    const tight = corner ? 1 : clamp((sim.speed - ahead - 3) / 8, 0, 1), keep = 8 + 0.06 * sim.speed * tight;
+    let bend = 0; for (let q = -5; q < 20; q += 5) bend = Math.max(bend, Math.abs(tr.line.k[(sim.idx + q + tr.N) % tr.N]));
+    const open = bend < 0.006; // road to go round on: straight enough here and just ahead
+    const blocks = [], level = []; // lateral road already taken by other cars (centre d): our line must not run through it
     for (const o of this.cars) {
       if (o === me) continue;
       const gap = wrapGap(tr, o.sim.s, sim.s), lat = o.sim.d - sim.d, closing = sim.speed - o.sim.speed;
-      if (gap <= -8 || gap >= 45 || Math.abs(lat) > 3.4) continue;
-      // pass on the side we are already on, else the side with more road
-      const side = Math.abs(lat) > 0.5 ? -Math.sign(lat) : o.sim.d > 0 ? -1 : 1;
+      if (gap <= -8 || gap >= 45) continue;
       // in our path: carry only as much extra speed as the gap lets us shed again
       if (gap > 0 && Math.abs(lat) < 2.2) {
-        vCap = Math.min(vCap, o.sim.speed + Math.sqrt(12 * Math.max(gap - 8, 0)) - (gap < 7 ? 2 : 0));
+        vCap = Math.min(vCap, o.sim.speed + Math.sqrt(12 * Math.max(gap - keep, 0)) - (gap < keep - 1 ? 2 : 0));
         // both cars brake at the limit, so closing speed cannot be shed in a braking zone: brake where the car ahead brakes
         // (a human ahead is assumed to brake early)
         paceCap = Math.min(paceCap, (o.ai || o.finished ? o.curPace : 0.8) + Math.max(gap - 8, 0) / 100);
       }
-      if (gap > 6) { if (!corner && gap < 35 && (closing > 1 || (Math.abs(lat) > 1.5 && closing > -1))) wantD = o.sim.d + side * 3.3; } // quicker on a straight: pull out
-      else if (Math.abs(lat) > 1.2) wantD = o.sim.d + side * 3.3; // alongside: hold station next to it, through the corner too
+      const at = o.sim.d + (Math.abs(lat) < 0.1 ? (me.code < o.code ? 0.1 : -0.1) : 0); // dead level: the two cars part in opposite directions
+      if (gap > 5.6) {
+        // quicker on a straight: go round
+        if (open && gap < 35 && (closing > 1 || (Math.abs(lat) > 1.5 && closing > -1) || (o.ai && me.pace > o.pace * 1.002 && Math.abs(lat) < 2.5))) { blocks.push(at); passing = true; }
+      } else { blocks.push(at); level.push(at); } // alongside or overlapping: part to a car's width and hold station, through the corner too
     }
     // the autopilot applies the offset at its look-ahead point, so measure it against the line there
     const j = (sim.idx + Math.round((8 + sim.speed * TUNE.look) / tr.ds)) % tr.N;
-    const want = wantD === null ? 0 : clamp(wantD, -(tr.halfW - 1.3), tr.halfW - 1.3) - tr.line.off[j];
+    if (!passing) me.side = 0;
+    let wantD = null;
+    if (blocks.length) {
+      // sit on the line if it is clear; else on the nearest clear spot to where we are now, going round on the side we chose
+      const lim = tr.halfW - 1.3, free = (d) => blocks.every(b => Math.abs(d - b) >= 3.3);
+      let best = clamp(tr.line.off[j], -lim, lim);
+      if (!free(best)) {
+        let bd = 1e9; best = null;
+        for (const b of blocks) for (const c of [b - 3.3, b + 3.3]) {
+          if (Math.abs(c) > lim || !free(c) || level.some(l => (c - l) * (sim.d - l) < 0)) continue; // not through a car alongside
+          const dd = Math.abs(c - sim.d) + (me.side && Math.sign(c - sim.d) !== me.side ? 4 : 0);
+          if (dd < bd) { bd = dd; best = c; }
+        }
+        if (best === null) best = clamp(sim.d, -lim, lim);
+        else if (passing) me.side = Math.sign(best - sim.d) || me.side;
+      }
+      wantD = best;
+    }
+    const want = wantD === null ? 0 : wantD - tr.line.off[j];
     me.off += clamp(want - me.off, -4.5 / 240, 4.5 / 240);
     const pace = me.curPace = Math.min(paceCap, me.pace * (corner ? 1 - 0.03 * Math.min(Math.abs(me.off), 4) : 1) * (me.finished ? 0.75 : 1)); // off-line in a corner means a tighter, slower arc
     const inp = autopilot(sim, 8, pace, me.off, vCap);
