@@ -24,8 +24,42 @@
     "tripoCreditCap": 1000,
     "tripoReserveApproved": 150
   },
-  "tripoJobs": [],
-  "tripoCreditsSpent": 0,
+  "tripoJobs": [
+    {
+      "id": "glove-right-grip-v1",
+      "date": "2026-12-16",
+      "purpose": "Gripping F1 race glove (right hand) to replace procedural gloves",
+      "tool": "tripo_text_to_model",
+      "family": "hd",
+      "model_version": "v3.5-20261108",
+      "options": {
+        "texture": true,
+        "pbr": true,
+        "texture_quality": "standard",
+        "delight": true,
+        "face_limit": 300000
+      },
+      "prompt_text": "A single adult right hand wearing a modern Formula 1 racing driver glove, gripping a plain smooth horizontal cylindrical bar about 35 mm in diameter in a firm natural power grip: four fingers wrapped around the bar from below and in front, thumb resting along the top of the bar, knuckles relaxed. The glove is thin, close-fitting fire-resistant knit fabric, uniform dark navy blue, with slightly darker silicone grip patches on the palm and finger pads, visible fine seams along the fingers and back of the hand, a short gauntlet cuff ending just past the wrist with a thin elasticated band. Realistic human proportions and anatomy, no logos, no text, no arm or sleeve beyond the cuff. The bar is plain matte grey and extends a few centimetres beyond each side of the hand. Isolated object, clean studio lighting.",
+      "negative_prompt": "logos, text, letters, arm, forearm, sleeve, second hand, extra fingers, missing fingers, fused fingers, cartoon, toy, chunky, bulky padding, steering wheel, base, stand",
+      "idempotency_key": "apexgp-rb22-glove-right-grip-v1",
+      "task_id": "01a280aa-bf99-716f-be6a-d23983c2064a",
+      "model_id": "01a280ab-bf67-7506-8f07-2e2cf6ce6db2",
+      "export": {
+        "idempotency_key": "apexgp-rb22-glove-right-grip-v1-glb",
+        "task_id": "01a280ad-9545-735a-962d-12a8c26ffe73",
+        "export_id": "01a280ad-c9c7-7707-9072-ec4703a207b3",
+        "format": "glb",
+        "texture_size": 2048
+      },
+      "local": "tripo/glove-right-grip-v1/rb22-glove-right-grip-v1.glb",
+      "bytes": 3616312,
+      "sha256": "276cc8c61e93aef552c00f2df6842f84a0ec70947f36e7635bff8aff3e1847ea",
+      "credits": "unreported by MCP",
+      "creditsEstimate": "~30-40 (HD text-to-model with texture, published-rate estimate)",
+      "status": "success"
+    }
+  ],
+  "tripoCreditsSpent": "unreported by MCP (1 generation + 1 export)",
   "parts": [
     {
       "id": "A",
@@ -120,5 +154,40 @@
     "knownPreExisting": [
       "play.html check=driver reports \"sleeve detached from cuff\" for Red Bull before and after: it checks the shared hand rig, which articulated cockpits hide"
     ]
+  },
+  "gloveBuild": {
+    "date": "2026-12-16",
+    "source": {
+      "file": "tripo/glove-right-grip-v1/rb22-glove-right-grip-v1.glb",
+      "sha256": "276cc8c61e93aef552c00f2df6842f84a0ec70947f36e7635bff8aff3e1847ea",
+      "bytes": 3616312,
+      "triangles": 297836
+    },
+    "script": "blender/glove_build.py",
+    "command": "\"D:\\Program Files\\Blender\\blender.exe\" -b --python assets/f1-2026-redbull-cockpit/blender/glove_build.py",
+    "output": {
+      "glb": "out/rb22-glove-right.glb",
+      "sha256": "3252959b0414d405446f0995f8589bc012c4673f0ee10fda8dfa3f8ebc5c3481",
+      "bytes": 482560,
+      "triangles": 5199,
+      "runtime": "vendor/cockpit-gloves.js",
+      "runtimeSha256": "af8d5515587739bd9eac0a3ec65f6b7240bf2f026b607654cd15820a816cbaf7",
+      "runtimeBytes": 643948,
+      "textures": {
+        "baseColor": "1024 px neutral grey luminance JPEG (tinted per team by material.color)",
+        "normal": "512 px tangent JPEG baked from the full-detail mesh"
+      }
+    },
+    "textureSize": 1024,
+    "normalSize": 512,
+    "barRadius": {
+      "sourceUnits": 0.07734597616274463,
+      "metres": 0.0175,
+      "note": "bar fitted as a cylinder (axis [0.31036,0.94953,0.04557], residual 0.0013 source units) then scaled to a 17.5 mm radius; the game rescales to its 18 mm grip radius + 0.8 mm"
+    },
+    "method": "Bar: fitted a cylinder from the normals of the grey-texel vertices on the protruding bar end, then deleted every triangle with all vertices inside 1.04 x its radius (removed 34268 triangles including the bar and its end caps). Cuff disc: deleted the skin-coloured texel triangles, welded, and capped the opening with an inward fan sharing the cuff-band UVs. Then decimated a copy to 5199 triangles, smart-UV unwrapped, baked colour and tangent normal from the full mesh (Cycles), converted the colour to grey luminance (p92 -> 0.88).",
+    "frame": "+Y grip axis towards the cuff, +Z radial to the cuff, +X = Y x Z, origin on the bar axis at the palm centre, metres",
+    "handedness": "Single mesh. It fits the driver-left (-1) rail unmirrored; the driver-right rail uses scale.x = -1 (three.js flips the winding for negative-determinant transforms).",
+    "tripoCalled": false
   }
 }

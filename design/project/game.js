@@ -499,7 +499,29 @@ function capTubeEnd(T, tube, tubular, radial) {
   return capped;
 }
 
-function createDriver(T, group, spin, stockDashboard, suitMaterial, gloveShades = [0x161a1e, 0x20232a], risingElbowDegrees = 0, sleeveShade, gloveStyle, sleeveStyle, armsMode) {
+// Tripo race glove (vendor/cockpit-gloves.js): parsed once, geometry and textures shared by every cockpit; each cockpit tints its own material.
+// Local frame: +Y grip axis (towards the cuff), +Z radial direction to the cuff, +X = Y x Z; a right hand (the left glove is mirrored with scale.x = -1).
+let cockpitGloveAsset = null;
+function loadCockpitGlove(T) {
+  if (cockpitGloveAsset) return cockpitGloveAsset;
+  const data = root.COCKPIT_GLOVE_GLB, info = root.COCKPIT_GLOVE_INFO;
+  if (!data || !info || !T.GLTFLoader) return null;
+  cockpitGloveAsset = new Promise(resolve => {
+    try {
+      const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+      new T.GLTFLoader().parse(bytes.buffer, '', gltf => {
+        let mesh = null;
+        gltf.scene.traverse(o => { if (o.isMesh && !mesh) mesh = o; });
+        resolve(mesh ? { geometry: mesh.geometry, map: mesh.material.map, normalMap: mesh.material.normalMap, info } : null);
+      }, () => resolve(null));
+    } catch (error) { resolve(null); }
+  });
+  return cockpitGloveAsset;
+}
+
+const TRIPO_GLOVE_RIGHT_SIDE = -1; // the side whose glove is unmirrored: the Tripo right-hand model reads correctly from the driver's view on the -1 rail (the +1 rail takes scale.x = -1)
+function createDriver(T, group, spin, stockDashboard, suitMaterial, gloveShades = [0x161a1e, 0x20232a], risingElbowDegrees = 0, sleeveShade, gloveStyle, sleeveStyle, armsMode, tripoGlove = true) {
+  const gripFrameOf = glove.gripFrame;
   // armsMode 'gloves': no sleeves; the gloves stay seated on their grips at every steering angle (built once, then they just turn with the wheel).
   const glovesOnly = armsMode === 'gloves';
   const seatedHands = new Map();
@@ -639,12 +661,42 @@ function createDriver(T, group, spin, stockDashboard, suitMaterial, gloveShades 
       }
     }
   }
+  // Swap the procedural gloves for the Tripo glove once it has parsed (the procedural gloves stay if the asset is missing).
+  let tripoMaterial = null, disposed = false;
+  const tripoPromise = glovesOnly && tripoGlove ? loadCockpitGlove(T) : null;
+  if (tripoPromise) tripoPromise.then(asset => {
+    if (!asset || disposed) return;
+    const { info } = asset;
+    const scale = (rails.gripRadius + .0008) / info.barRadius;
+    tripoMaterial = new T.MeshStandardMaterial({ map: asset.map, normalMap: asset.normalMap, roughness: .9, envMapIntensity: .22,
+      color: new T.Color(gloveStyle ? gloveStyle.back : gloveShades[0]).convertSRGBToLinear().multiplyScalar(1.7) }); // the grey detail texture averages about 0.5, so lift the team tint to keep its apparent shade
+    for (const { side, glove: group } of arms) {
+      const hand = seatedHands.get(side);
+      if (!hand || !hand.seat) continue;
+      const section = gripFrameOf(T, hand.seat.rail).section(hand.seat.station);
+      const y = section.axial.clone().normalize();
+      const toCuff = hand.wrist.clone().sub(section.c);
+      const z = toCuff.addScaledVector(y, -toCuff.dot(y)).normalize();
+      const x = new T.Vector3().crossVectors(y, z);
+      const mesh = new T.Mesh(asset.geometry, tripoMaterial);
+      mesh.name = 'tripo-glove';
+      mesh.frustumCulled = false;
+      mesh.position.copy(section.c);
+      mesh.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(x, y, z));
+      mesh.scale.set(side === TRIPO_GLOVE_RIGHT_SIDE ? scale : -scale, scale, scale);
+      for (const part of group.children.slice()) { group.remove(part); part.geometry.dispose(); }
+      group.add(mesh);
+      group.userData.model = 'tripo';
+    }
+  });
   function dispose() {
+    disposed = true;
+    tripoMaterial?.dispose();
     dashboard.dispose();
     for (const { sleeve, glove } of arms) {
       if (sleeve) { sleeve.removeFromParent(); sleeve.geometry.dispose(); }
       glove.removeFromParent();
-      for (const part of glove.children) part.geometry.dispose();
+      for (const part of glove.children) if (part.name !== 'tripo-glove') part.geometry.dispose();
     }
     sleeveMaterial.dispose();
     gloveMaterials.forEach(material => material.dispose());
@@ -3225,7 +3277,7 @@ function createSourceWheelProfile(){
         holder.blades = sourceWheelProfile.createBlades();
         group.add(holder.blades.mesh);
       }
-      holder.articulation = mcl40Motion.createDriver(THREE, group, spin, dashTex, suitMat, articulated.shades, profile.risingElbowDegrees, articulated.sleeve, articulated.gloveStyle, articulated.sleeveStyle, articulated.arms);
+      holder.articulation = mcl40Motion.createDriver(THREE, group, spin, dashTex, suitMat, articulated.shades, profile.risingElbowDegrees, articulated.sleeve, articulated.gloveStyle, articulated.sleeveStyle, articulated.arms, articulated.tripoGlove !== false);
     }
     createSurface('driver-display', 'team-driver-lcd', holder.articulation?.dashboard ?? dashTex, THREE.FrontSide);
     group.name = 'team-pov-' + holder.team; group.visible = false;
