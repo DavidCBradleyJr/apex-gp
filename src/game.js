@@ -667,7 +667,8 @@ function createDriver(T, group, spin, stockDashboard, suitMaterial, gloveShades 
   if (tripoPromise) tripoPromise.then(asset => {
     if (!asset || disposed) return;
     const { info } = asset;
-    const scale = (rails.gripRadius + .0008) / info.barRadius;
+    // Sized to the hand, not the bar: matching the bar to the grip made the hand look oversized, so the fingers close a little tighter than the grip.
+    const scale = .8 * (rails.gripRadius + .0008) / info.barRadius;
     tripoMaterial = new T.MeshStandardMaterial({ map: asset.map, normalMap: asset.normalMap, roughness: .9, envMapIntensity: .22,
       color: new T.Color(gloveStyle ? gloveStyle.back : gloveShades[0]).convertSRGBToLinear().multiplyScalar(1.7) }); // the grey detail texture averages about 0.5, so lift the team tint to keep its apparent shade
     for (const { side, glove: group } of arms) {
