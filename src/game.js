@@ -2120,7 +2120,7 @@ function create(canvas, opts = {}) {
         if (j<24 && k<24) { const n=j*25+k; ai.push(n,n+1,n+25,n+1,n+26,n+25); }
       }
       const ag=new THREE.BufferGeometry(); ag.setAttribute('position',new THREE.Float32BufferAttribute(ap,3)); ag.setAttribute('uv',new THREE.Float32BufferAttribute(au,2)); ag.setIndex(ai); ag.computeVertexNormals();
-      const arm = new THREE.Mesh(ag, suitMat); arm.name=s<0?'driver-sleeve-left':'driver-sleeve-right'; arm.position.copy(V(-0.02, -0.47, s * 0.27)); rig.add(arm); arms.push({ arm, hand: wrist, tip:wristTip });
+      const arm = new THREE.Mesh(ag, suitMat); arm.name=s<0?'driver-sleeve-left':'driver-sleeve-right'; arm.position.copy(V(-0.18, -0.32, s * 0.23)); rig.add(arm); arms.push({ arm, hand: wrist, tip:wristTip });
     }
     bake(W, matte, wheelSpin);
     bake(C, carbonMat, wheelSpin);
@@ -2145,6 +2145,9 @@ function create(canvas, opts = {}) {
           const hand=gltf.scene.clone(true); hand.name=s<0?'driver-hand-left':'driver-hand-right'; hand.position.set(-0.015,-0.110,s*0.210); hand.scale.z=-s; wheelSpin.add(hand);
           arms[i].hand.position.set(-0.065,-0.175,s*0.226); // sleeve ends inside the open glove cuff
           arms[i].tip.position.set(-0.015,-0.110,s*0.210);
+          // Release pose for large lock: the glove and cuff rest low and outboard of the wheel (below the cowl line), in rig space.
+          const rest=p=>p.applyQuaternion(hub.quaternion).add(hub.position).add(v3(-0.12,-0.32,s*0.08));
+          Object.assign(arms[i],{ glove:hand, gripGlove:hand.position.clone(), gripCuff:arms[i].hand.position.clone(), restGlove:rest(hand.position.clone()), restCuff:rest(arms[i].hand.position.clone()) });
         }
         armAngle=NaN;
         fallbackHands.visible=false;
@@ -2230,7 +2233,16 @@ function create(canvas, opts = {}) {
   }
   // The wheel's screen: rev lights along the top, then gear, speed, delta, DRS, assists, tyre temperatures and the ERS store.
   const hVec = new THREE.Vector3(), armEnd=new THREE.Vector3(), armC1=new THREE.Vector3(), armC2=new THREE.Vector3(),
-    armCenter=new THREE.Vector3(), armDir=new THREE.Vector3(), armSide=new THREE.Vector3(), armUp=new THREE.Vector3(), armRef=new THREE.Vector3();
+    armCenter=new THREE.Vector3(), armDir=new THREE.Vector3(), armSide=new THREE.Vector3(), armUp=new THREE.Vector3(), armRef=new THREE.Vector3(),
+    armElbow=new THREE.Vector3(), armO=new THREE.Vector3(), armP0=new THREE.Vector3(), armP3=new THREE.Vector3(), armPole=new THREE.Vector3(), armAx=new THREE.Vector3(), armT=new THREE.Vector3(), armQ=new THREE.Quaternion();
+  // Two-bone arm: shoulder (behind and below the eye) -> elbow (analytic IK, pushed out and down) -> cuff, swept as one Catmull-Rom tube.
+  const ARM_UPPER = 0.33, ARM_FORE = 0.31;
+  function catmull(out, a, b, c, d, u, deriv) { // uniform Catmull-Rom between b and c
+    const u2 = u * u, u3 = u2 * u;
+    const w0 = deriv ? -1.5 * u2 + 2 * u - 0.5 : -0.5 * u3 + u2 - 0.5 * u, w1 = deriv ? 4.5 * u2 - 5 * u : 1.5 * u3 - 2.5 * u2 + 1,
+      w2 = deriv ? -4.5 * u2 + 4 * u + 0.5 : -1.5 * u3 + 2 * u2 + 0.5 * u, w3 = deriv ? 1.5 * u2 - u : 0.5 * u3 - 0.5 * u2;
+    return out.set(0, 0, 0).addScaledVector(a, w0).addScaledVector(b, w1).addScaledVector(c, w2).addScaledVector(d, w3);
+  }
   function drawDash() {
     const g = dashCv.getContext('2d'), W = dashCv.width, H = dashCv.height, s = sim;
     g.fillStyle = '#050506'; g.fillRect(0, 0, W, H);
@@ -2273,23 +2285,39 @@ function create(canvas, opts = {}) {
     for (const t of frontTyres) t.rotation.y = -(sim.roadAngle || 0);
     ringMat.color.setHex(RING[sim.setup.compound] || RING.soft);
     rig.updateMatrixWorld(true);
-    // shortcut: curved sleeves follow fixed shoulders; use a full driver rig for elbow motion and hand-over-hand steering.
+    // two-bone IK sleeves from fixed shoulders; a full driver rig would be needed for hand-over-hand steering.
     if (!pov && armAngle!==wheelSpin.rotation.x) {
       armAngle=wheelSpin.rotation.x;
       for (const a of arms) {
+        // arm.position is the shoulder, so everything below is relative to it
         a.hand.getWorldPosition(hVec); armEnd.copy(a.arm.worldToLocal(hVec));
-        a.tip.getWorldPosition(hVec); a.arm.worldToLocal(hVec).sub(armEnd).normalize();
-        armC1.copy(armEnd).multiplyScalar(.4); armC2.copy(armEnd).addScaledVector(hVec,-.10);
+        const side0 = a.arm.position.z > 0 ? 1 : -1;
+        // Hand release: past ~100 degrees the hand that would cross over the top lets go (fully off by 140) and drops out of view; a pure function of the angle
+        const ad = Math.abs(armAngle) * 57.29578, rt = clamp((ad - 100) / 40, 0, 1), w = a.glove && side0 === (armAngle > 0 ? -1 : 1) ? rt * rt * (3 - 2 * rt) : 0;
+        if (a.glove) {
+          if (w > 0) {
+            armEnd.lerp(armT.copy(a.restCuff).sub(a.arm.position), w);
+            hVec.copy(a.restGlove); rig.localToWorld(hVec); wheelSpin.worldToLocal(hVec);
+            a.glove.position.copy(a.gripGlove).lerp(hVec, w); a.glove.quaternion.identity().slerp(armQ.copy(wheelSpin.quaternion).conjugate(), w);
+          } else { a.glove.position.copy(a.gripGlove); a.glove.quaternion.identity(); }
+        }
+        const side = a.arm.position.z > 0 ? 1 : -1, reach = Math.min(armEnd.length(), (ARM_UPPER + ARM_FORE) * 0.995);
+        armAx.copy(armEnd).normalize();
+        const along = (ARM_UPPER * ARM_UPPER - ARM_FORE * ARM_FORE + reach * reach) / (2 * reach), h = Math.sqrt(Math.max(ARM_UPPER * ARM_UPPER - along * along, 0));
+        armPole.set(0.1, -0.9, side * 0.5); armPole.addScaledVector(armAx, -armPole.dot(armAx)).normalize(); // out and down, made perpendicular to the shoulder-wrist axis
+        armElbow.copy(armAx).multiplyScalar(along).addScaledVector(armPole, h);
+        armP0.copy(armElbow).multiplyScalar(-1); armP3.copy(armEnd).multiplyScalar(2).sub(armElbow); // phantom end points keep the ends straight
         const position=a.arm.geometry.attributes.position;
         for (let j=0;j<=24;j++) {
-          const t=j/24,u=1-t;
-          armCenter.copy(armC1).multiplyScalar(3*u*u*t).addScaledVector(armC2,3*u*t*t).addScaledVector(armEnd,t*t*t);
-          armDir.copy(armC1).multiplyScalar(3*u*u-6*u*t).addScaledVector(armC2,6*u*t-3*t*t).addScaledVector(armEnd,3*t*t).normalize();
+          const t=j/24, first=j<=12, u=first?j/12:(j-12)/12;
+          if (first) { catmull(armCenter,armP0,armO,armElbow,armEnd,u,false); catmull(armDir,armP0,armO,armElbow,armEnd,u,true); }
+          else { catmull(armCenter,armO,armElbow,armEnd,armP3,u,false); catmull(armDir,armO,armElbow,armEnd,armP3,u,true); }
+          armDir.normalize();
           armRef.set(0,Math.abs(armDir.z)>.9?1:0,Math.abs(armDir.z)>.9?0:1);
           armSide.crossVectors(armDir,armRef).normalize(); armUp.crossVectors(armDir,armSide);
           for (let k=0;k<=24;k++) {
-            const angle=k/24*TAU,r=.045-.023*t+.004*Math.sin(t*Math.PI)+.0018*Math.sin(t*38+angle*3)*Math.sin(t*Math.PI);
-            hVec.copy(armCenter).addScaledVector(armSide,Math.cos(angle)*r).addScaledVector(armUp,Math.sin(angle)*r*.86);
+            const angle=k/24*TAU,r=.042-.016*t+.003*Math.sin(t*Math.PI)+.0012*Math.sin(t*38+angle*3)*Math.sin(t*Math.PI);
+            hVec.copy(armCenter).addScaledVector(armSide,Math.cos(angle)*r).addScaledVector(armUp,Math.sin(angle)*r*.9);
             position.setXYZ(j*25+k,hVec.x,hVec.y,hVec.z);
           }
         }
