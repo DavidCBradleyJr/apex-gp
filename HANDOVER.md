@@ -111,7 +111,7 @@ You're taking over **Apex GP**, a browser F1 time-trial simulator I'm building. 
 - **Circuits:** `TRACKS` at the top of `src/game.js` (Kestrel Valley, Virel Park, Callow Heath). `create(canvas, { track })` builds one circuit and its scenery; the canvas menu calls `destroy()` and `create()` again to switch, so `destroy()` must keep freeing the scene.
   - Every layout must begin `[-500,0],[0,0],[450,0]` and end `[-640,45],[-600,-5]` (or close to it). Other endings made the Catmull-Rom curve bulge 8 m off the start straight, which bent it against the pit building and put a no-steer car in the wall.
   - Straights under 300 m get no DRS zone (they used to produce an inverted zone that was open nearly all lap).
-  - The race AI is tuned on Kestrel. On the other two it finishes races but is scrappier: seen one elite-AI recovery on Virel and about 70 contact steps in a pro race on Callow, both over the Kestrel thresholds in `test/race-test.js`.
+  - The race AI is checked on every circuit at every skill level (`test/race-test.js`: finish, 0 recoveries, at most 60 contact steps, at least 3 order changes, seed 11). `node test/race-ai-circuits.js [seeds] [laps]` prints the multi-seed table.
   - Best laps are stored per circuit (`apexgp.best.v1` for Kestrel, `.virel` / `.callow` suffixes).
   - `test/preview.sh` deletes `.preview/` first, so never pass it `.preview/support.js`; fetch the runtime again (Artifact read, path `artifact-type/dc-runtime.js`).
   - Pose parameters added: `&track=virel|callow`, `&steer=0.5` (turns the cockpit wheel), `?menu=track` (switches circuit twice in the menu).
@@ -126,7 +126,7 @@ You're taking over **Apex GP**, a browser F1 time-trial simulator I'm building. 
   - The drawing buffer follows a pixel budget (`PIXELS`: 1.2 / 2.2 / 3.7 MP by quality), not a device-pixel ratio. The old 1.75 cap meant up to 25 MP through 4x MSAA and bloom on a 4K screen.
   - Trees are 15-triangle crowns and cast no shadows: an instanced mesh is drawn whole into the shadow map, and no tree is within its 45 m reach. Three closed 7-sided tiers with shadows cost 330k triangles a frame.
   - The cockpit rig is baked into vertex-coloured meshes per material and moving part (`put` / `bake`), about 12 draw calls. As separate meshes it was 45. Cockpit frame went from 281 calls / 1.33M triangles to 164 / 0.48M; chase from 1.2M triangles to 0.63M.
-  - The 50k-triangle car body is the next cost: six in a race, drawn again for any inside the shadow box. A low-detail body for distant cars would be the next step.
+  - Distant opponents and the ghost swap to `<team>-lod.glb` (about 5.9k triangles instead of 46–51k; made by `tools/make-car-lod.py`) and stop casting shadows. Switch distance 58/72/84 m by quality, scaled by field of view, ±12% hysteresis; `game.lodForce` pins it for tests. It is measured from the main camera, so mirrors may show a close car at low detail.
   - Physics is not a factor: 4.4 ms per second of a six-car race.
   - The HUD shows FPS (top right) so frame rate can be reported from a real GPU; headless Swiftshader numbers mean nothing.
   - A cockpit dash cowl placed at 0.62 m ahead of the eye poked through the steering wheel's screen; it is at 0.76 now.
@@ -1238,3 +1238,11 @@ renderer, era-performance, source-asset, credits or license changes; nothing com
 pushed or published. Remaining unverified, as before: subjective listening, speaker
 balance and real-time audio performance on real hardware — offline renders and the
 settings UI are checked, ears are not.
+
+## 2026-12-16: distant-car LOD, IK cockpit arms, race AI on every circuit
+- Merged the three WIP branches (claude/wip-lod, claude/wip-arms, claude/wip-ai) after review.
+- LOD: six-car frame 1.84M -> 1.57M triangles in auto, 1.21M with all five opponents low (swiftshader counts; real-GPU fps not measured). Only quality 2 switch distances were exercised.
+- Cockpit arms: two-bone IK sleeves; the crossing hand lets go past 100 degrees (fully by 140) and drops below the cowl. `test/cockpit-arms-check.js` (needs a static server on PORT 8771) passes -180..180. Still weak at +-180: the retained sleeve runs up across the wheel face; a proper fix is a hand swap onto the other grip (needs a mirrored glove pose).
+- Race AI: speed-dependent following gap (8 + 0.06 x speed), passes only on open road (curvature < 0.006), lateral slot search around cars alongside. Worst 4-seed race 40 contact steps (Kestrel pro); baseline Silverstone rookie had 122.
+- `./build.sh` needs `assets/f1-2026/production.json`, which is only on the owner's machine. Without it, run the script minus the `prepare-f1-package.py` line (vendor/f1-models is already committed).
+- Script tags bumped to `?v=lod-arms-ai-1`.

@@ -660,26 +660,52 @@ class Race {
   // AI decision: where to sit relative to the racing line, and how fast the car ahead lets us go
   drive(me) {
     const sim = me.sim, tr = this.track, corner = tr.corner[sim.idx];
-    let wantD = null, vCap = 1e9, paceCap = 9;
+    let vCap = 1e9, paceCap = 9, passing = false;
+    // gap to keep behind a car: close on an open straight (that is where the tow and DRS earn a pass), wider braking for or
+    // driving through a corner, where a small difference in braking turns into a shunt
+    const ahead = tr.line.v[(sim.idx + Math.round((20 + 1.2 * sim.speed) / tr.ds)) % tr.N] * me.pace;
+    const tight = corner ? 1 : clamp((sim.speed - ahead - 3) / 8, 0, 1), keep = 8 + 0.06 * sim.speed * tight;
+    let bend = 0; for (let q = -5; q < 20; q += 5) bend = Math.max(bend, Math.abs(tr.line.k[(sim.idx + q + tr.N) % tr.N]));
+    const open = bend < 0.006; // road to go round on: straight enough here and just ahead
+    const blocks = [], level = []; // lateral road already taken by other cars (centre d): our line must not run through it
     for (const o of this.cars) {
       if (o === me) continue;
       const gap = wrapGap(tr, o.sim.s, sim.s), lat = o.sim.d - sim.d, closing = sim.speed - o.sim.speed;
-      if (gap <= -8 || gap >= 45 || Math.abs(lat) > 3.4) continue;
-      // pass on the side we are already on, else the side with more road
-      const side = Math.abs(lat) > 0.5 ? -Math.sign(lat) : o.sim.d > 0 ? -1 : 1;
+      if (gap <= -8 || gap >= 45) continue;
       // in our path: carry only as much extra speed as the gap lets us shed again
       if (gap > 0 && Math.abs(lat) < 2.2) {
-        vCap = Math.min(vCap, o.sim.speed + Math.sqrt(12 * Math.max(gap - 8, 0)) - (gap < 7 ? 2 : 0));
+        vCap = Math.min(vCap, o.sim.speed + Math.sqrt(12 * Math.max(gap - keep, 0)) - (gap < keep - 1 ? 2 : 0));
         // both cars brake at the limit, so closing speed cannot be shed in a braking zone: brake where the car ahead brakes
         // (a human ahead is assumed to brake early)
         paceCap = Math.min(paceCap, (o.ai || o.finished ? o.curPace : 0.8) + Math.max(gap - 8, 0) / 100);
       }
-      if (gap > 6) { if (!corner && gap < 35 && (closing > 1 || (Math.abs(lat) > 1.5 && closing > -1))) wantD = o.sim.d + side * 3.3; } // quicker on a straight: pull out
-      else if (Math.abs(lat) > 1.2) wantD = o.sim.d + side * 3.3; // alongside: hold station next to it, through the corner too
+      const at = o.sim.d + (Math.abs(lat) < 0.1 ? (me.code < o.code ? 0.1 : -0.1) : 0); // dead level: the two cars part in opposite directions
+      if (gap > 5.6) {
+        // quicker on a straight: go round
+        if (open && gap < 35 && (closing > 1 || (Math.abs(lat) > 1.5 && closing > -1) || (o.ai && me.pace > o.pace * 1.002 && Math.abs(lat) < 2.5))) { blocks.push(at); passing = true; }
+      } else { blocks.push(at); level.push(at); } // alongside or overlapping: part to a car's width and hold station, through the corner too
     }
     // the autopilot applies the offset at its look-ahead point, so measure it against the line there
     const j = (sim.idx + Math.round((8 + sim.speed * TUNE.look) / tr.ds)) % tr.N;
-    const want = wantD === null ? 0 : clamp(wantD, -(tr.halfW - 1.3), tr.halfW - 1.3) - tr.line.off[j];
+    if (!passing) me.side = 0;
+    let wantD = null;
+    if (blocks.length) {
+      // sit on the line if it is clear; else on the nearest clear spot to where we are now, going round on the side we chose
+      const lim = tr.halfW - 1.3, free = (d) => blocks.every(b => Math.abs(d - b) >= 3.3);
+      let best = clamp(tr.line.off[j], -lim, lim);
+      if (!free(best)) {
+        let bd = 1e9; best = null;
+        for (const b of blocks) for (const c of [b - 3.3, b + 3.3]) {
+          if (Math.abs(c) > lim || !free(c) || level.some(l => (c - l) * (sim.d - l) < 0)) continue; // not through a car alongside
+          const dd = Math.abs(c - sim.d) + (me.side && Math.sign(c - sim.d) !== me.side ? 4 : 0);
+          if (dd < bd) { bd = dd; best = c; }
+        }
+        if (best === null) best = clamp(sim.d, -lim, lim);
+        else if (passing) me.side = Math.sign(best - sim.d) || me.side;
+      }
+      wantD = best;
+    }
+    const want = wantD === null ? 0 : wantD - tr.line.off[j];
     me.off += clamp(want - me.off, -4.5 / 240, 4.5 / 240);
     const pace = me.curPace = Math.min(paceCap, me.pace * (corner ? 1 - 0.03 * Math.min(Math.abs(me.off), 4) : 1) * (me.finished ? 0.75 : 1)); // off-line in a corner means a tighter, slower arc
     const inp = autopilot(sim, 8, pace, me.off, vCap);
@@ -1779,8 +1805,12 @@ function create(canvas, opts = {}) {
   let teamPov = null, povReady = true, povError = '';
   let playerCar = null;
   const carAssets = new Map();
+  // Low-detail body and tyre geometry per loaded team template. A WeakMap, not userData: Object3D.clone() JSON-copies userData.
+  // { geo: { body, tyre_front_left, ... } } holds geometry only; the meshes keep the full model's material, so no texture is duplicated.
+  const carLods = new WeakMap();
   function disposeCarTemplate(model) {
     const geometries = new Set(), materials = new Set(), textures = new Set(), skeletons = new Set();
+    const lod = carLods.get(model); if (lod) { for (const k in lod.geo) geometries.add(lod.geo[k]); carLods.delete(model); }
     model.traverse(o => { if (o.geometry) geometries.add(o.geometry); if (o.skeleton) skeletons.add(o.skeleton); for (const m of [].concat(o.material || [])) materials.add(m); });
     for (const m of materials) for (const value of Object.values(m)) if (value && value.isTexture) textures.add(value);
     for (const g of geometries) g.dispose();
@@ -1788,8 +1818,38 @@ function create(canvas, opts = {}) {
     for (const m of materials) m.dispose();
     for (const t of textures) { t.dispose(); if (t.image && typeof t.image.close === 'function') t.image.close(); }
   }
+  // The distance LOD ships next to each team model as <team>-lod.glb (tools/make-car-lod.py): geometry only, nodes named like the
+  // full model's body and tyre meshes. It is optional: a missing or invalid file just means the team always draws at full detail.
+  async function loadCarLod(entry, signal) {
+    try {
+      const response = await fetch(entry.url.replace(/\.glb$/, '-lod.glb'), { signal });
+      if (!response.ok) return null;
+      const buffer = await response.arrayBuffer();
+      const gltf = await new Promise((resolve, reject) => new THREE.GLTFLoader().parse(buffer, '', resolve, reject));
+      const geo = {}; let ok = true;
+      gltf.scene.traverse(o => {
+        if (!o.isMesh) return;
+        const g = o.geometry, a = g.attributes;
+        if (g.index && a.position && a.normal && a.uv && g.index.count > 0 && (o.name === 'body' || /^tyre_/.test(o.name))) geo[o.name] = g; else { g.dispose(); ok = false; }
+        if (o.material) o.material.dispose(); // the loader's default material; the car's own is used instead
+      });
+      if (!ok || !geo.body) { for (const k in geo) geo[k].dispose(); return null; }
+      return { geo };
+    } catch (error) { return null; }
+  }
   async function loadCarTemplate(id, signal) {
     const entry = id === 'apex' ? null : root.APEX_TEAM_CARS && root.APEX_TEAM_CARS[id];
+    const lodPromise = entry ? loadCarLod(entry, signal) : Promise.resolve(null);
+    let model;
+    try { model = await loadCarModel(id, entry, signal); } catch (error) { const lod = await lodPromise; if (lod) for (const k in lod.geo) lod.geo[k].dispose(); throw error; }
+    const lod = await lodPromise;
+    if (lod) { // every mesh it replaces must exist in the model, or the whole LOD is dropped
+      const names = new Set(); model.traverse(o => { if (o.isMesh) names.add(o.name); });
+      if (Object.keys(lod.geo).every(k => names.has(k))) carLods.set(model, lod); else for (const k in lod.geo) lod.geo[k].dispose();
+    }
+    return model;
+  }
+  async function loadCarModel(id, entry, signal) {
     let buffer;
     if (id === 'apex') {
       if (!root.APEX_CAR_B64) throw Error('Original Apex model is missing');
@@ -1880,8 +1940,43 @@ function create(canvas, opts = {}) {
     instance.traverse(o => { if (o.userData.glow) o.material = o.material.clone(); });
     return instance;
   }
+  // Distance LOD. Far cars swap their body and tyre meshes for the simplified geometry (same mesh objects, same material: the swap is a
+  // pointer assignment, so no extra draw calls and no allocation per frame). The wheel assemblies are untouched, so wheels keep
+  // rolling and steering at every level. The player's own car never gets a handle and always draws in full.
+  // Switch distance is in metres for a 62 degree camera at each graphics level, scaled by the field of view (a wider lens makes cars smaller,
+  // so they can drop sooner) and with +/-12% hysteresis so a car pacing the camera at the threshold does not flicker. Far cars cast no shadow.
+  const LOD_DIST = [58, 72, 84], LOD_BAND = 0.12, LOD_TAN = Math.tan(31 * Math.PI / 180);
+  let lodFar2 = 1e12, lodNear2 = 1e12;
+  function makeLod(instance, template) {
+    const lod = template && carLods.get(template);
+    if (!lod) return null;
+    const meshes = [], hi = [], lo = [], casters = [];
+    instance.traverse(o => { // casters: every mesh that draws into the shadow map (the brake-glow rings too), switched off together at low detail
+      if (o.isMesh && lod.geo[o.name]) { meshes.push(o); hi.push(o.geometry); lo.push(lod.geo[o.name]); }
+      if (o.isMesh && o.castShadow) casters.push(o);
+    });
+    return meshes.length === Object.keys(lod.geo).length ? { meshes, hi, lo, casters, level: 0 } : null;
+  }
+  function setLod(l, level) {
+    l.level = level; const g = level ? l.lo : l.hi;
+    for (let i = 0; i < l.meshes.length; i++) l.meshes[i].geometry = g[i];
+    for (let i = 0; i < l.casters.length; i++) l.casters[i].castShadow = !level;
+  }
+  let lodForce = -1; // tests / screenshots: 0 or 1 pins every LOD car to that level, -1 is automatic
+  function stepLod(l, p) {
+    if (lodForce >= 0) { if (l.level !== lodForce) setLod(l, lodForce); return; }
+    const dx = p.x - camera.position.x, dy = p.y - camera.position.y, dz = p.z - camera.position.z, d2 = dx * dx + dy * dy + dz * dz;
+    if (l.level === 0) { if (d2 > lodFar2) setLod(l, 1); } else if (d2 < lodNear2) setLod(l, 0);
+  }
+  function updateLods() {
+    const base = LOD_DIST[state.quality] * LOD_TAN / Math.tan(camera.fov * Math.PI / 360);
+    lodFar2 = (base * (1 + LOD_BAND)) ** 2; lodNear2 = (base * (1 - LOD_BAND)) ** 2;
+    for (let k = 0; k < opp.length; k++) if (opp[k].lod && opp[k].group.visible) stepLod(opp[k].lod, opp[k].group.position);
+    if (ghostLod && ghost && ghost.visible) stepLod(ghostLod, ghost.position);
+  }
   function releaseCar(holder) {
     if (holder.model) { holder.model.removeFromParent(); holder.model.traverse(o => { if (o.userData.glow) o.material.dispose(); }); holder.model = null; }
+    holder.lod = null; // the geometry belongs to the team template and goes with its last lease
     holder.lease.release();
   }
   function paintCar(id) {
@@ -1895,7 +1990,7 @@ function create(canvas, opts = {}) {
     const holder = { team: teamId, lease: acquireCar(teamId), model: null }; playerCar = holder;
     holder.lease.promise.then(model => {
       if (disposed || playerCar !== holder) return;
-      holder.model = cloneCar(model); car.add(holder.model); wheels = wheelsOf(car); carReady = true; car.userData.modelTeam = holder.team;
+      holder.model = cloneCar(model); holder.template = model; car.add(holder.model); wheels = wheelsOf(car); carReady = true; car.userData.modelTeam = holder.team;
     }).catch(error => {
       if (disposed || playerCar !== holder) return;
       releaseCar(holder); playerCar = null; carError = teamDef(holder.team)[1] + ' car could not load. Reload or choose another team.'; console.error('Apex GP car load:', holder.team, error);
@@ -2051,7 +2146,7 @@ function create(canvas, opts = {}) {
         if (j<24 && k<24) { const n=j*25+k; ai.push(n,n+1,n+25,n+1,n+26,n+25); }
       }
       const ag=new THREE.BufferGeometry(); ag.setAttribute('position',new THREE.Float32BufferAttribute(ap,3)); ag.setAttribute('uv',new THREE.Float32BufferAttribute(au,2)); ag.setIndex(ai); ag.computeVertexNormals();
-      const arm = new THREE.Mesh(ag, suitMat); arm.name=s<0?'driver-sleeve-left':'driver-sleeve-right'; arm.position.copy(V(-0.02, -0.47, s * 0.27)); rig.add(arm); arms.push({ arm, hand: wrist, tip:wristTip });
+      const arm = new THREE.Mesh(ag, suitMat); arm.name=s<0?'driver-sleeve-left':'driver-sleeve-right'; arm.position.copy(V(-0.18, -0.32, s * 0.23)); rig.add(arm); arms.push({ arm, hand: wrist, tip:wristTip });
     }
     bake(W, matte, wheelSpin);
     bake(C, carbonMat, wheelSpin);
@@ -2076,6 +2171,9 @@ function create(canvas, opts = {}) {
           const hand=gltf.scene.clone(true); hand.name=s<0?'driver-hand-left':'driver-hand-right'; hand.position.set(-0.015,-0.110,s*0.210); hand.scale.z=-s; wheelSpin.add(hand);
           arms[i].hand.position.set(-0.065,-0.175,s*0.226); // sleeve ends inside the open glove cuff
           arms[i].tip.position.set(-0.015,-0.110,s*0.210);
+          // Release pose for large lock: the glove and cuff rest low and outboard of the wheel (below the cowl line), in rig space.
+          const rest=p=>p.applyQuaternion(hub.quaternion).add(hub.position).add(v3(-0.12,-0.32,s*0.08));
+          Object.assign(arms[i],{ glove:hand, gripGlove:hand.position.clone(), gripCuff:arms[i].hand.position.clone(), restGlove:rest(hand.position.clone()), restCuff:rest(arms[i].hand.position.clone()) });
         }
         armAngle=NaN;
         fallbackHands.visible=false;
@@ -2161,7 +2259,16 @@ function create(canvas, opts = {}) {
   }
   // The wheel's screen: rev lights along the top, then gear, speed, delta, DRS, assists, tyre temperatures and the ERS store.
   const hVec = new THREE.Vector3(), armEnd=new THREE.Vector3(), armC1=new THREE.Vector3(), armC2=new THREE.Vector3(),
-    armCenter=new THREE.Vector3(), armDir=new THREE.Vector3(), armSide=new THREE.Vector3(), armUp=new THREE.Vector3(), armRef=new THREE.Vector3();
+    armCenter=new THREE.Vector3(), armDir=new THREE.Vector3(), armSide=new THREE.Vector3(), armUp=new THREE.Vector3(), armRef=new THREE.Vector3(),
+    armElbow=new THREE.Vector3(), armO=new THREE.Vector3(), armP0=new THREE.Vector3(), armP3=new THREE.Vector3(), armPole=new THREE.Vector3(), armAx=new THREE.Vector3(), armT=new THREE.Vector3(), armQ=new THREE.Quaternion();
+  // Two-bone arm: shoulder (behind and below the eye) -> elbow (analytic IK, pushed out and down) -> cuff, swept as one Catmull-Rom tube.
+  const ARM_UPPER = 0.33, ARM_FORE = 0.31;
+  function catmull(out, a, b, c, d, u, deriv) { // uniform Catmull-Rom between b and c
+    const u2 = u * u, u3 = u2 * u;
+    const w0 = deriv ? -1.5 * u2 + 2 * u - 0.5 : -0.5 * u3 + u2 - 0.5 * u, w1 = deriv ? 4.5 * u2 - 5 * u : 1.5 * u3 - 2.5 * u2 + 1,
+      w2 = deriv ? -4.5 * u2 + 4 * u + 0.5 : -1.5 * u3 + 2 * u2 + 0.5 * u, w3 = deriv ? 1.5 * u2 - u : 0.5 * u3 - 0.5 * u2;
+    return out.set(0, 0, 0).addScaledVector(a, w0).addScaledVector(b, w1).addScaledVector(c, w2).addScaledVector(d, w3);
+  }
   function drawDash() {
     const g = dashCv.getContext('2d'), W = dashCv.width, H = dashCv.height, s = sim;
     g.fillStyle = '#050506'; g.fillRect(0, 0, W, H);
@@ -2204,23 +2311,39 @@ function create(canvas, opts = {}) {
     for (const t of frontTyres) t.rotation.y = -(sim.roadAngle || 0);
     ringMat.color.setHex(RING[sim.setup.compound] || RING.soft);
     rig.updateMatrixWorld(true);
-    // shortcut: curved sleeves follow fixed shoulders; use a full driver rig for elbow motion and hand-over-hand steering.
+    // two-bone IK sleeves from fixed shoulders; a full driver rig would be needed for hand-over-hand steering.
     if (!pov && armAngle!==wheelSpin.rotation.x) {
       armAngle=wheelSpin.rotation.x;
       for (const a of arms) {
+        // arm.position is the shoulder, so everything below is relative to it
         a.hand.getWorldPosition(hVec); armEnd.copy(a.arm.worldToLocal(hVec));
-        a.tip.getWorldPosition(hVec); a.arm.worldToLocal(hVec).sub(armEnd).normalize();
-        armC1.copy(armEnd).multiplyScalar(.4); armC2.copy(armEnd).addScaledVector(hVec,-.10);
+        const side0 = a.arm.position.z > 0 ? 1 : -1;
+        // Hand release: past ~100 degrees the hand that would cross over the top lets go (fully off by 140) and drops out of view; a pure function of the angle
+        const ad = Math.abs(armAngle) * 57.29578, rt = clamp((ad - 100) / 40, 0, 1), w = a.glove && side0 === (armAngle > 0 ? -1 : 1) ? rt * rt * (3 - 2 * rt) : 0;
+        if (a.glove) {
+          if (w > 0) {
+            armEnd.lerp(armT.copy(a.restCuff).sub(a.arm.position), w);
+            hVec.copy(a.restGlove); rig.localToWorld(hVec); wheelSpin.worldToLocal(hVec);
+            a.glove.position.copy(a.gripGlove).lerp(hVec, w); a.glove.quaternion.identity().slerp(armQ.copy(wheelSpin.quaternion).conjugate(), w);
+          } else { a.glove.position.copy(a.gripGlove); a.glove.quaternion.identity(); }
+        }
+        const side = a.arm.position.z > 0 ? 1 : -1, reach = Math.min(armEnd.length(), (ARM_UPPER + ARM_FORE) * 0.995);
+        armAx.copy(armEnd).normalize();
+        const along = (ARM_UPPER * ARM_UPPER - ARM_FORE * ARM_FORE + reach * reach) / (2 * reach), h = Math.sqrt(Math.max(ARM_UPPER * ARM_UPPER - along * along, 0));
+        armPole.set(0.1, -0.9, side * 0.5); armPole.addScaledVector(armAx, -armPole.dot(armAx)).normalize(); // out and down, made perpendicular to the shoulder-wrist axis
+        armElbow.copy(armAx).multiplyScalar(along).addScaledVector(armPole, h);
+        armP0.copy(armElbow).multiplyScalar(-1); armP3.copy(armEnd).multiplyScalar(2).sub(armElbow); // phantom end points keep the ends straight
         const position=a.arm.geometry.attributes.position;
         for (let j=0;j<=24;j++) {
-          const t=j/24,u=1-t;
-          armCenter.copy(armC1).multiplyScalar(3*u*u*t).addScaledVector(armC2,3*u*t*t).addScaledVector(armEnd,t*t*t);
-          armDir.copy(armC1).multiplyScalar(3*u*u-6*u*t).addScaledVector(armC2,6*u*t-3*t*t).addScaledVector(armEnd,3*t*t).normalize();
+          const t=j/24, first=j<=12, u=first?j/12:(j-12)/12;
+          if (first) { catmull(armCenter,armP0,armO,armElbow,armEnd,u,false); catmull(armDir,armP0,armO,armElbow,armEnd,u,true); }
+          else { catmull(armCenter,armO,armElbow,armEnd,armP3,u,false); catmull(armDir,armO,armElbow,armEnd,armP3,u,true); }
+          armDir.normalize();
           armRef.set(0,Math.abs(armDir.z)>.9?1:0,Math.abs(armDir.z)>.9?0:1);
           armSide.crossVectors(armDir,armRef).normalize(); armUp.crossVectors(armDir,armSide);
           for (let k=0;k<=24;k++) {
-            const angle=k/24*TAU,r=.045-.023*t+.004*Math.sin(t*Math.PI)+.0018*Math.sin(t*38+angle*3)*Math.sin(t*Math.PI);
-            hVec.copy(armCenter).addScaledVector(armSide,Math.cos(angle)*r).addScaledVector(armUp,Math.sin(angle)*r*.86);
+            const angle=k/24*TAU,r=.042-.016*t+.003*Math.sin(t*Math.PI)+.0012*Math.sin(t*38+angle*3)*Math.sin(t*Math.PI);
+            hVec.copy(armCenter).addScaledVector(armSide,Math.cos(angle)*r).addScaledVector(armUp,Math.sin(angle)*r*.9);
             position.setXYZ(j*25+k,hVec.x,hVec.y,hVec.z);
           }
         }
@@ -2253,10 +2376,10 @@ function create(canvas, opts = {}) {
     for (const c of owner.cars) {
       if (!c.ai) continue;
       const group = new THREE.Group(); group.name = 'opponent-' + c.code; group.userData.modelTeam = c.team; group.visible = false; scene.add(group);
-      const holder = { group, car: c, wheels: [], sk: new Float32Array(12), lease: acquireCar(c.team), model: null, loaded: false, error: '' }; opp.push(holder);
+      const holder = { group, car: c, wheels: [], sk: new Float32Array(12), lease: acquireCar(c.team), model: null, lod: null, loaded: false, error: '' }; opp.push(holder);
       holder.lease.promise.then(model => {
         if (disposed || race !== owner || !opp.includes(holder)) return;
-        holder.model = cloneCar(model); group.add(holder.model); holder.wheels = wheelsOf(group); holder.loaded = true;
+        holder.model = cloneCar(model); group.add(holder.model); holder.wheels = wheelsOf(group); holder.lod = makeLod(holder.model, model); holder.loaded = true;
       }).catch(error => {
         if (disposed || race !== owner || !opp.includes(holder)) return;
         releaseCar(holder); holder.error = teamDef(c.team)[1] + ' opponent could not load. Return to the menu and try again.'; console.error('Apex GP opponent load:', c.team, error);
@@ -2284,16 +2407,16 @@ function create(canvas, opts = {}) {
 
   // ghost of the best lap: a translucent copy of the car (shares its geometry) replaying sim.bestRec
   const ghostMat = new THREE.MeshStandardMaterial({ color: 0x2f7dff, emissive: 0x0b3dff, emissiveIntensity: 0.9, roughness: 0.6, envMapIntensity: 0.3, transparent: true, opacity: 0.4 });
-  let ghost = null, ghostLease = null, ghostWheels = []; const gp = {};
+  let ghost = null, ghostLease = null, ghostWheels = [], ghostLod = null; const gp = {};
   function clearGhost() {
-    if (ghost) scene.remove(ghost); ghost = null; ghostWheels = [];
+    if (ghost) scene.remove(ghost); ghost = null; ghostWheels = []; ghostLod = null;
     if (ghostLease) ghostLease.release(); ghostLease = null;
   }
   function makeGhost() {
     ghostLease = acquireCar(teamId); ghost = new THREE.Group(); ghost.name = 'ghost-car'; ghost.userData.modelTeam = teamId;
     ghost.add(playerCar.model.clone(true)); ghost.visible = false;
     ghost.traverse(o => { if (o.isMesh) { o.material = ghostMat; o.castShadow = o.receiveShadow = false; if (o.userData.glow) o.visible = false; } });
-    ghostWheels = wheelsOf(ghost); scene.add(ghost);
+    ghostWheels = wheelsOf(ghost); ghostLod = makeLod(ghost, playerCar.template); scene.add(ghost);
   }
   const STORE = 'apexgp.best.v1' + (track.id === 'kestrel' ? '' : '.' + track.id); // one saved best lap per circuit
   let savedRec = null;
@@ -2648,6 +2771,7 @@ function create(canvas, opts = {}) {
     // Only the woodland around the drivable corridor contributes to the current views and mirrors.
     for (const cell of woodlandChunks) for (const mesh of cell.meshes) mesh.visible=!mapGroup.visible && Math.hypot(cell.x-sim.x,cell.z-sim.z)<900;
     sunLight.position.set(sim.x, 0, sim.z).addScaledVector(sunDir, 200); sunLight.target.position.set(sim.x, 0, sim.z);
+    updateLods();
     const detailedPov = teamPov && teamPov.ready && teamPov.group.visible;
     const hideBody = (rig.visible || detailedPov) && poseCockpit(dtF) && bodyMeshes;
     // Only the player's body/front assemblies are hidden for the shared cockpit. Other cars retain their own meshes.
@@ -2733,6 +2857,8 @@ function create(canvas, opts = {}) {
   raf = requestAnimationFrame(frame);
   return {
     track, sim, CAMS, state, renderer, scene, get race() { return race; },
+    lodForce(level) { lodForce = level === 0 || level === 1 ? level : -1; },
+    lodLevels: () => ({ opponents: opp.map(h => h.lod ? h.lod.level : -1), ghost: ghostLod ? ghostLod.level : -1, distances: LOD_DIST, near: Math.sqrt(lodNear2), far: Math.sqrt(lodFar2), fov: camera.fov, cam: [camera.position.x, camera.position.z] }), // for tests: 0 full detail, 1 low, -1 no LOD
     fx: { skid: () => laySkids(sim, mySk), spark: (dt) => sparkCar(sim, dt) }, // for posed screenshots (test/canvas-pose.js)
     key(code, down) {
       audio.resume();
