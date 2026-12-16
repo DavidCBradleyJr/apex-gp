@@ -8,15 +8,15 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const ENGINE_URL = typeof document !== 'undefined' && document.currentScript ? document.currentScript.src : '';
 
 const ARTICULATED_COCKPITS = {
-  alpine: { presentation: 'a526-articulated-v1', prefix: 'A526', driver: 'Alpine A526 articulated steering', armMotion: 'ik-release-v1', shades: [0x22426f, 0xe9e6ed], sleeve: 0x245286 },
-  racingbulls: { presentation: 'vcarb03-articulated-v1', prefix: 'VCARB03', driver: 'Racing Bulls VCARB 03 articulated steering', armMotion: 'ik-release-v1', shades: [0x303341, 0x181b25], sleeve: 0x35447c },
-  haas: { presentation: 'vf26-articulated-v1', prefix: 'VF26', driver: 'Haas VF-26 articulated steering', armMotion: 'ik-release-v1', shades: [0x262728, 0x141416], sleeve: 0xd9d9d9 },
-  williams: { presentation: 'fw48-articulated-v1', prefix: 'FW48', driver: 'Williams FW48 articulated steering', armMotion: 'ik-release-v1', shades: [0xefeeee, 0xb7c1ce], sleeve: 0xc6cbd6 },
-  aston: { presentation: 'amr26-articulated-v1', prefix: 'AMR26', driver: 'Aston Martin AMR26 articulated steering', armMotion: 'ik-release-v1', shades: [0x244d46, 0x162b27] },
-  cadillac: { presentation: 'mac26-articulated-v1', prefix: 'MAC26', driver: 'Cadillac MAC-26 articulated steering', armMotion: 'ik-release-v1', shades: [0x42454b, 0x242528] },
-  mclaren: { presentation: 'mcl40-articulated-v1', prefix: 'MCL40', driver: 'McLaren articulated steering', armMotion: 'ik-release-v1' },
-  audi: { presentation: 'r26-articulated-v1', prefix: 'R26', driver: 'Audi R26 articulated steering', armMotion: 'ik-release-v1', shades: [0x494943, 0x30322e] },
-  redbull: { presentation: 'rb22-articulated-v1', prefix: 'RB22', driver: 'Red Bull RB22 articulated steering', armMotion: 'ik-release-v1', shades: [0x263760, 0x1a243c],
+  alpine: { presentation: 'a526-articulated-v1', prefix: 'A526', driver: 'Alpine A526 articulated steering', shades: [0x22426f, 0xe9e6ed], sleeve: 0x245286 },
+  racingbulls: { presentation: 'vcarb03-articulated-v1', prefix: 'VCARB03', driver: 'Racing Bulls VCARB 03 articulated steering', shades: [0x303341, 0x181b25], sleeve: 0x35447c },
+  haas: { presentation: 'vf26-articulated-v1', prefix: 'VF26', driver: 'Haas VF-26 articulated steering', shades: [0x262728, 0x141416], sleeve: 0xd9d9d9 },
+  williams: { presentation: 'fw48-articulated-v1', prefix: 'FW48', driver: 'Williams FW48 articulated steering', shades: [0xefeeee, 0xb7c1ce], sleeve: 0xc6cbd6 },
+  aston: { presentation: 'amr26-articulated-v1', prefix: 'AMR26', driver: 'Aston Martin AMR26 articulated steering', shades: [0x244d46, 0x162b27] },
+  cadillac: { presentation: 'mac26-articulated-v1', prefix: 'MAC26', driver: 'Cadillac MAC-26 articulated steering', shades: [0x42454b, 0x242528] },
+  mclaren: { presentation: 'mcl40-articulated-v1', prefix: 'MCL40', driver: 'McLaren articulated steering' },
+  audi: { presentation: 'r26-articulated-v1', prefix: 'R26', driver: 'Audi R26 articulated steering', shades: [0x494943, 0x30322e] },
+  redbull: { presentation: 'rb22-articulated-v1', prefix: 'RB22', driver: 'Red Bull RB22 articulated steering', shades: [0x263760, 0x1a243c],
     // Red Bull-only race kit. Consumed by createDriver only when present; no extra geometry (material groups + vertex colour).
     sleeve: 0x121a3a,
     sleeveStyle: { roughness: .85, panel: 0x26356e },
@@ -466,97 +466,7 @@ const { wheelFrame } = first;
 const { handAt, fitHandRoute } = motion;
 const { fit, writeSleeve } = sleeve;
 
-// armMotion 'ik-release-v1': two-bone IK arms (elbows outboard and down) and a pure-function hand release.
-// The hand that would cross over the top lets go between RELEASE_FROM and RELEASE_TO degrees of wheel angle and settles
-// at a rest pose low and outboard in car space; it re-grabs symmetrically on the way back.
-const ikArms = (() => {
-const { handAt: makeGlove } = glove;
-const { smooth } = ik;
-const RELEASE_FROM = 80, RELEASE_TO = 115;
-const GRIP_STATION = .31, GRIP_ROLL = -54 * first.toRadians;
-const REST_CUFF = [.50, .58, .25];       // car space, z multiplied by side
-const POLE = [-.12, -.80, .60];          // elbow pushed down and outboard (z multiplied by side)
-
-function shoulderOf(T, side, rigDelta) { return new T.Vector3(...fit.shoulderCar.slice(0, 2), side * fit.shoulderCar[2]).sub(rigDelta); }
-
-function solveElbow(T, shoulder, cuff, side) {
-  const toCuff = cuff.clone().sub(shoulder);
-  let l1 = fit.upperM, l2 = fit.forearmM, d = toCuff.length();
-  const reach = (l1 + l2) * .999;
-  if (d > reach) { const s = d / reach; l1 *= s; l2 *= s; }   // out of reach: stretch slightly, never detach the cuff
-  d = Math.max(d, Math.abs(l1 - l2) * 1.02 + 1e-4);
-  const axis = toCuff.normalize();
-  const along = (l1 * l1 - l2 * l2 + d * d) / (2 * d), radius = Math.sqrt(Math.max(0, l1 * l1 - along * along));
-  const pole = new T.Vector3(POLE[0], POLE[1], side * POLE[2]);
-  const u = pole.addScaledVector(axis, -pole.dot(axis)).normalize();
-  return shoulder.clone().addScaledVector(axis, along).addScaledVector(u, radius);
-}
-
-function route(T, angle, side, wrist, cuff, rigDelta) {
-  const shoulder = shoulderOf(T, side, rigDelta);
-  const elbow = solveElbow(T, shoulder, cuff, side);
-  const upper = elbow.clone().sub(shoulder).normalize();
-  const fore = cuff.clone().sub(elbow).normalize();
-  const desired = wrist.clone().sub(cuff).normalize();       // direction the arm must have where it meets the glove
-  const blend = .057, forearm = cuff.distanceTo(elbow), turn = Math.max(.03, .15 * forearm);
-  const upperEnd = elbow.clone().addScaledVector(upper, -blend), foreStart = elbow.clone().addScaledVector(fore, blend);
-  const foreEnd = cuff.clone().addScaledVector(fore, -turn);
-  const path = new T.CurvePath();
-  path.add(new T.LineCurve3(shoulder, upperEnd));
-  path.add(new T.CubicBezierCurve3(upperEnd, elbow.clone().addScaledVector(upper, -blend * .32),
-    elbow.clone().addScaledVector(fore, blend * .32), foreStart));
-  path.add(new T.LineCurve3(foreStart, foreEnd));
-  // The last ~15% of the forearm turns into the wrist direction so the sleeve meets the cuff with no kink.
-  path.add(new T.CubicBezierCurve3(foreEnd, foreEnd.clone().addScaledVector(fore, turn * .45),
-    cuff.clone().addScaledVector(desired, -turn * .45), cuff));
-  const piece = (a, b) => ({
-    getPoint(t, out = new T.Vector3()) { return out.copy(path.getPoint(a + (b - a) * t)); },
-    getTangent(t, out = new T.Vector3()) {
-      const k = a + (b - a) * t;
-      return out.copy(path.getPoint(Math.min(1, k + .00025))).sub(path.getPoint(Math.max(0, k - .00025))).normalize();
-    },
-  });
-  return { curves: [piece(0, .5), piece(.5, 1)] };
-}
-
-// Rest pose of the released hand, in car space: cuff location plus the orientation that continues the resting forearm.
-function restPose(T, side, rigDelta, spinScale) {
-  const cuff = new T.Vector3(REST_CUFF[0], REST_CUFF[1], side * REST_CUFF[2]);
-  const elbow = solveElbow(T, shoulderOf(T, side, rigDelta), cuff, side);
-  const frame0 = wheelFrame(T, 0).scale(spinScale);
-  const g = makeGlove(T, side, GRIP_STATION, side, .7, 0);
-  const direction = g.wrist.clone().applyMatrix4(frame0).sub(g.cuff.clone().applyMatrix4(frame0)).normalize();
-  const align = new T.Quaternion().setFromUnitVectors(direction, cuff.clone().sub(elbow).normalize());
-  const base = new T.Quaternion().setFromRotationMatrix(wheelFrame(T, 0));
-  for (const part of g.parts) part.geometry.dispose();
-  return { cuff, quaternion: align.multiply(base) };
-}
-
-function hand(T, angle, side, frame, rest) {
-  const degrees = Math.abs(angle) / first.toRadians;
-  const t = angle * side < 0 ? smooth(RELEASE_FROM, RELEASE_TO, degrees) : 0;
-  if (t <= 0) return { ...makeGlove(T, side, GRIP_STATION, side, 0, GRIP_ROLL), seat: { rail: side, station: GRIP_STATION }, transfer: 'gripping' };
-  const g = makeGlove(T, side, GRIP_STATION, side, .7 * t, GRIP_ROLL * (1 - t));
-  const gripCuff = g.cuff.clone().applyMatrix4(frame);
-  const position = new T.Vector3(), gripQ = new T.Quaternion(), scale = new T.Vector3();
-  frame.decompose(position, gripQ, scale);
-  const control = gripCuff.clone().lerp(rest.cuff, .5).add(new T.Vector3(0, -.07, side * .07));
-  const cuffCar = gripCuff.clone().multiplyScalar((1 - t) * (1 - t)).addScaledVector(control, 2 * (1 - t) * t).addScaledVector(rest.cuff, t * t);
-  const turn = gripQ.clone().slerp(rest.quaternion, t).multiply(gripQ.clone().invert());
-  const car = new T.Matrix4().makeTranslation(cuffCar.x, cuffCar.y, cuffCar.z)
-    .multiply(new T.Matrix4().makeRotationFromQuaternion(turn))
-    .multiply(new T.Matrix4().makeTranslation(-gripCuff.x, -gripCuff.y, -gripCuff.z));
-  const matrix = frame.clone().invert().multiply(car).multiply(frame);
-  for (const part of g.parts) part.geometry.applyMatrix4(matrix);
-  g.wrist.applyMatrix4(matrix); g.cuff.applyMatrix4(matrix);
-  return { ...g, seat: null, transfer: t < 1 ? 'releasing' : 'resting low and outboard' };
-}
-return { hand, route, restPose };
-})();
-
-function createDriver(T, group, spin, stockDashboard, suitMaterial, gloveShades = [0x161a1e, 0x20232a], risingElbowDegrees = 0, sleeveShade, gloveStyle, sleeveStyle, armMotion) {
-  const ikMotion = armMotion === 'ik-release-v1';
-  const restPoses = {};
+function createDriver(T, group, spin, stockDashboard, suitMaterial, gloveShades = [0x161a1e, 0x20232a], risingElbowDegrees = 0, sleeveShade, gloveStyle, sleeveStyle) {
   const sleeveMaterial = suitMaterial.clone();
   if (sleeveShade !== undefined) sleeveMaterial.color.setHex(sleeveShade).convertSRGBToLinear();
   // Optional per-team race-kit look; every branch below is skipped when the style objects are absent (other teams unchanged).
@@ -630,11 +540,10 @@ function createDriver(T, group, spin, stockDashboard, suitMaterial, gloveShades 
   function updatePose(angle) {
     const frame = wheelFrame(T, angle).scale(spin.scale);
     for (const { side, sleeve, glove } of arms) {
-      const hand = ikMotion ? ikArms.hand(T, angle, side, frame, restPoses[side] ??= ikArms.restPose(T, side, frameOffset, spin.scale)) : handAt(T, angle, side);
+      const hand = handAt(T, angle, side);
       const wrist = hand.wrist.clone().applyMatrix4(frame);
       const cuff = hand.cuff.clone().applyMatrix4(frame);
-      const route = ikMotion ? ikArms.route(T, angle, side, wrist, cuff, frameOffset) :
-        fitHandRoute(T, angle, side, wrist, cuff, null, frameOffset, risingElbowDegrees);
+      const route = fitHandRoute(T, angle, side, wrist, cuff, null, frameOffset, risingElbowDegrees);
       writeSleeve(T, sleeve.geometry, route);
       if (panelRatio) {
         // Lighter panel on the upward-facing side of the forearm (soft edge), from the freshly computed normals.
@@ -3266,7 +3175,7 @@ function createSourceWheelProfile(){
         holder.blades = sourceWheelProfile.createBlades();
         group.add(holder.blades.mesh);
       }
-      holder.articulation = mcl40Motion.createDriver(THREE, group, spin, dashTex, suitMat, articulated.shades, profile.risingElbowDegrees, articulated.sleeve, articulated.gloveStyle, articulated.sleeveStyle, articulated.armMotion);
+      holder.articulation = mcl40Motion.createDriver(THREE, group, spin, dashTex, suitMat, articulated.shades, profile.risingElbowDegrees, articulated.sleeve, articulated.gloveStyle, articulated.sleeveStyle);
     }
     createSurface('driver-display', 'team-driver-lcd', holder.articulation?.dashboard ?? dashTex, THREE.FrontSide);
     group.name = 'team-pov-' + holder.team; group.visible = false;
