@@ -1779,8 +1779,12 @@ function create(canvas, opts = {}) {
   let teamPov = null, povReady = true, povError = '';
   let playerCar = null;
   const carAssets = new Map();
+  // Low-detail body and tyre geometry per loaded team template. A WeakMap, not userData: Object3D.clone() JSON-copies userData.
+  // { geo: { body, tyre_front_left, ... } } holds geometry only; the meshes keep the full model's material, so no texture is duplicated.
+  const carLods = new WeakMap();
   function disposeCarTemplate(model) {
     const geometries = new Set(), materials = new Set(), textures = new Set(), skeletons = new Set();
+    const lod = carLods.get(model); if (lod) { for (const k in lod.geo) geometries.add(lod.geo[k]); carLods.delete(model); }
     model.traverse(o => { if (o.geometry) geometries.add(o.geometry); if (o.skeleton) skeletons.add(o.skeleton); for (const m of [].concat(o.material || [])) materials.add(m); });
     for (const m of materials) for (const value of Object.values(m)) if (value && value.isTexture) textures.add(value);
     for (const g of geometries) g.dispose();
@@ -1788,8 +1792,38 @@ function create(canvas, opts = {}) {
     for (const m of materials) m.dispose();
     for (const t of textures) { t.dispose(); if (t.image && typeof t.image.close === 'function') t.image.close(); }
   }
+  // The distance LOD ships next to each team model as <team>-lod.glb (tools/make-car-lod.py): geometry only, nodes named like the
+  // full model's body and tyre meshes. It is optional: a missing or invalid file just means the team always draws at full detail.
+  async function loadCarLod(entry, signal) {
+    try {
+      const response = await fetch(entry.url.replace(/\.glb$/, '-lod.glb'), { signal });
+      if (!response.ok) return null;
+      const buffer = await response.arrayBuffer();
+      const gltf = await new Promise((resolve, reject) => new THREE.GLTFLoader().parse(buffer, '', resolve, reject));
+      const geo = {}; let ok = true;
+      gltf.scene.traverse(o => {
+        if (!o.isMesh) return;
+        const g = o.geometry, a = g.attributes;
+        if (g.index && a.position && a.normal && a.uv && g.index.count > 0 && (o.name === 'body' || /^tyre_/.test(o.name))) geo[o.name] = g; else { g.dispose(); ok = false; }
+        if (o.material) o.material.dispose(); // the loader's default material; the car's own is used instead
+      });
+      if (!ok || !geo.body) { for (const k in geo) geo[k].dispose(); return null; }
+      return { geo };
+    } catch (error) { return null; }
+  }
   async function loadCarTemplate(id, signal) {
     const entry = id === 'apex' ? null : root.APEX_TEAM_CARS && root.APEX_TEAM_CARS[id];
+    const lodPromise = entry ? loadCarLod(entry, signal) : Promise.resolve(null);
+    let model;
+    try { model = await loadCarModel(id, entry, signal); } catch (error) { const lod = await lodPromise; if (lod) for (const k in lod.geo) lod.geo[k].dispose(); throw error; }
+    const lod = await lodPromise;
+    if (lod) { // every mesh it replaces must exist in the model, or the whole LOD is dropped
+      const names = new Set(); model.traverse(o => { if (o.isMesh) names.add(o.name); });
+      if (Object.keys(lod.geo).every(k => names.has(k))) carLods.set(model, lod); else for (const k in lod.geo) lod.geo[k].dispose();
+    }
+    return model;
+  }
+  async function loadCarModel(id, entry, signal) {
     let buffer;
     if (id === 'apex') {
       if (!root.APEX_CAR_B64) throw Error('Original Apex model is missing');
@@ -1880,8 +1914,43 @@ function create(canvas, opts = {}) {
     instance.traverse(o => { if (o.userData.glow) o.material = o.material.clone(); });
     return instance;
   }
+  // Distance LOD. Far cars swap their body and tyre meshes for the simplified geometry (same mesh objects, same material: the swap is a
+  // pointer assignment, so no extra draw calls and no allocation per frame). The wheel assemblies are untouched, so wheels keep
+  // rolling and steering at every level. The player's own car never gets a handle and always draws in full.
+  // Switch distance is in metres for a 62 degree camera at each graphics level, scaled by the field of view (a wider lens makes cars smaller,
+  // so they can drop sooner) and with +/-12% hysteresis so a car pacing the camera at the threshold does not flicker. Far cars cast no shadow.
+  const LOD_DIST = [58, 72, 84], LOD_BAND = 0.12, LOD_TAN = Math.tan(31 * Math.PI / 180);
+  let lodFar2 = 1e12, lodNear2 = 1e12;
+  function makeLod(instance, template) {
+    const lod = template && carLods.get(template);
+    if (!lod) return null;
+    const meshes = [], hi = [], lo = [], casters = [];
+    instance.traverse(o => { // casters: every mesh that draws into the shadow map (the brake-glow rings too), switched off together at low detail
+      if (o.isMesh && lod.geo[o.name]) { meshes.push(o); hi.push(o.geometry); lo.push(lod.geo[o.name]); }
+      if (o.isMesh && o.castShadow) casters.push(o);
+    });
+    return meshes.length === Object.keys(lod.geo).length ? { meshes, hi, lo, casters, level: 0 } : null;
+  }
+  function setLod(l, level) {
+    l.level = level; const g = level ? l.lo : l.hi;
+    for (let i = 0; i < l.meshes.length; i++) l.meshes[i].geometry = g[i];
+    for (let i = 0; i < l.casters.length; i++) l.casters[i].castShadow = !level;
+  }
+  let lodForce = -1; // tests / screenshots: 0 or 1 pins every LOD car to that level, -1 is automatic
+  function stepLod(l, p) {
+    if (lodForce >= 0) { if (l.level !== lodForce) setLod(l, lodForce); return; }
+    const dx = p.x - camera.position.x, dy = p.y - camera.position.y, dz = p.z - camera.position.z, d2 = dx * dx + dy * dy + dz * dz;
+    if (l.level === 0) { if (d2 > lodFar2) setLod(l, 1); } else if (d2 < lodNear2) setLod(l, 0);
+  }
+  function updateLods() {
+    const base = LOD_DIST[state.quality] * LOD_TAN / Math.tan(camera.fov * Math.PI / 360);
+    lodFar2 = (base * (1 + LOD_BAND)) ** 2; lodNear2 = (base * (1 - LOD_BAND)) ** 2;
+    for (let k = 0; k < opp.length; k++) if (opp[k].lod && opp[k].group.visible) stepLod(opp[k].lod, opp[k].group.position);
+    if (ghostLod && ghost && ghost.visible) stepLod(ghostLod, ghost.position);
+  }
   function releaseCar(holder) {
     if (holder.model) { holder.model.removeFromParent(); holder.model.traverse(o => { if (o.userData.glow) o.material.dispose(); }); holder.model = null; }
+    holder.lod = null; // the geometry belongs to the team template and goes with its last lease
     holder.lease.release();
   }
   function paintCar(id) {
@@ -1895,7 +1964,7 @@ function create(canvas, opts = {}) {
     const holder = { team: teamId, lease: acquireCar(teamId), model: null }; playerCar = holder;
     holder.lease.promise.then(model => {
       if (disposed || playerCar !== holder) return;
-      holder.model = cloneCar(model); car.add(holder.model); wheels = wheelsOf(car); carReady = true; car.userData.modelTeam = holder.team;
+      holder.model = cloneCar(model); holder.template = model; car.add(holder.model); wheels = wheelsOf(car); carReady = true; car.userData.modelTeam = holder.team;
     }).catch(error => {
       if (disposed || playerCar !== holder) return;
       releaseCar(holder); playerCar = null; carError = teamDef(holder.team)[1] + ' car could not load. Reload or choose another team.'; console.error('Apex GP car load:', holder.team, error);
@@ -2253,10 +2322,10 @@ function create(canvas, opts = {}) {
     for (const c of owner.cars) {
       if (!c.ai) continue;
       const group = new THREE.Group(); group.name = 'opponent-' + c.code; group.userData.modelTeam = c.team; group.visible = false; scene.add(group);
-      const holder = { group, car: c, wheels: [], sk: new Float32Array(12), lease: acquireCar(c.team), model: null, loaded: false, error: '' }; opp.push(holder);
+      const holder = { group, car: c, wheels: [], sk: new Float32Array(12), lease: acquireCar(c.team), model: null, lod: null, loaded: false, error: '' }; opp.push(holder);
       holder.lease.promise.then(model => {
         if (disposed || race !== owner || !opp.includes(holder)) return;
-        holder.model = cloneCar(model); group.add(holder.model); holder.wheels = wheelsOf(group); holder.loaded = true;
+        holder.model = cloneCar(model); group.add(holder.model); holder.wheels = wheelsOf(group); holder.lod = makeLod(holder.model, model); holder.loaded = true;
       }).catch(error => {
         if (disposed || race !== owner || !opp.includes(holder)) return;
         releaseCar(holder); holder.error = teamDef(c.team)[1] + ' opponent could not load. Return to the menu and try again.'; console.error('Apex GP opponent load:', c.team, error);
@@ -2284,16 +2353,16 @@ function create(canvas, opts = {}) {
 
   // ghost of the best lap: a translucent copy of the car (shares its geometry) replaying sim.bestRec
   const ghostMat = new THREE.MeshStandardMaterial({ color: 0x2f7dff, emissive: 0x0b3dff, emissiveIntensity: 0.9, roughness: 0.6, envMapIntensity: 0.3, transparent: true, opacity: 0.4 });
-  let ghost = null, ghostLease = null, ghostWheels = []; const gp = {};
+  let ghost = null, ghostLease = null, ghostWheels = [], ghostLod = null; const gp = {};
   function clearGhost() {
-    if (ghost) scene.remove(ghost); ghost = null; ghostWheels = [];
+    if (ghost) scene.remove(ghost); ghost = null; ghostWheels = []; ghostLod = null;
     if (ghostLease) ghostLease.release(); ghostLease = null;
   }
   function makeGhost() {
     ghostLease = acquireCar(teamId); ghost = new THREE.Group(); ghost.name = 'ghost-car'; ghost.userData.modelTeam = teamId;
     ghost.add(playerCar.model.clone(true)); ghost.visible = false;
     ghost.traverse(o => { if (o.isMesh) { o.material = ghostMat; o.castShadow = o.receiveShadow = false; if (o.userData.glow) o.visible = false; } });
-    ghostWheels = wheelsOf(ghost); scene.add(ghost);
+    ghostWheels = wheelsOf(ghost); ghostLod = makeLod(ghost, playerCar.template); scene.add(ghost);
   }
   const STORE = 'apexgp.best.v1' + (track.id === 'kestrel' ? '' : '.' + track.id); // one saved best lap per circuit
   let savedRec = null;
@@ -2648,6 +2717,7 @@ function create(canvas, opts = {}) {
     // Only the woodland around the drivable corridor contributes to the current views and mirrors.
     for (const cell of woodlandChunks) for (const mesh of cell.meshes) mesh.visible=!mapGroup.visible && Math.hypot(cell.x-sim.x,cell.z-sim.z)<900;
     sunLight.position.set(sim.x, 0, sim.z).addScaledVector(sunDir, 200); sunLight.target.position.set(sim.x, 0, sim.z);
+    updateLods();
     const detailedPov = teamPov && teamPov.ready && teamPov.group.visible;
     const hideBody = (rig.visible || detailedPov) && poseCockpit(dtF) && bodyMeshes;
     // Only the player's body/front assemblies are hidden for the shared cockpit. Other cars retain their own meshes.
@@ -2733,6 +2803,8 @@ function create(canvas, opts = {}) {
   raf = requestAnimationFrame(frame);
   return {
     track, sim, CAMS, state, renderer, scene, get race() { return race; },
+    lodForce(level) { lodForce = level === 0 || level === 1 ? level : -1; },
+    lodLevels: () => ({ opponents: opp.map(h => h.lod ? h.lod.level : -1), ghost: ghostLod ? ghostLod.level : -1, distances: LOD_DIST, near: Math.sqrt(lodNear2), far: Math.sqrt(lodFar2), fov: camera.fov, cam: [camera.position.x, camera.position.z] }), // for tests: 0 full detail, 1 low, -1 no LOD
     fx: { skid: () => laySkids(sim, mySk), spark: (dt) => sparkCar(sim, dt) }, // for posed screenshots (test/canvas-pose.js)
     key(code, down) {
       audio.resume();
