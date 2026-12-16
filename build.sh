@@ -2,7 +2,8 @@
 # Build the GitHub Pages site in docs/ from src/ and vendor/. Run after changing the engine or the page, then commit and push.
 set -e
 cd "$(dirname "$0")"
-python3 tools/prepare-f1-package.py
+# The team-model sources live only on the owner's machine; elsewhere, build from the packaged vendor/f1-models copies.
+if [ -d assets/f1-2026 ]; then python3 tools/prepare-f1-package.py; else echo "assets/f1-2026 absent: using packaged vendor/f1-models"; fi
 mkdir -p docs/vendor/f1-models docs/audio design/project/audio design/project/vendor/f1-models
 cp src/index.html src/game.js src/rig.js src/overlay.js src/webhid-ffb.js docs/
 cp vendor/*.js docs/vendor/
