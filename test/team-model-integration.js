@@ -4,9 +4,9 @@ async (page) => {
   const assert = (value, message) => { if (!value) throw Error(message); };
   const errors = [], requests = {}; let failCadillac = false, delayedTeam = '';
   const onError = error => errors.push(error.message); page.on('pageerror', onError);
-  await page.unroute('**/vendor/f1-models/*.glb');
+  await page.unroute('**/vendor/f1-models/*.glb*');
   try {
-  await page.route('**/vendor/f1-models/*.glb', async route => {
+  await page.route('**/vendor/f1-models/*.glb*', async route => {
     const id = /\/([^/]+)\.glb$/.exec(new URL(route.request().url()).pathname)[1]; requests[id] = (requests[id] || 0) + 1;
     if (id === 'cadillac' && failCadillac) return route.fulfill({ status: 503, body: 'Model unavailable' });
     if (id === delayedTeam) await new Promise(resolve => setTimeout(resolve, 350));
@@ -119,8 +119,8 @@ async (page) => {
   await page.waitForTimeout(700);
   assert(await page.evaluate(() => lateDisposals === 1 && lateGame.scene.getObjectByName('player-car').children.length === 0), 'Decoded model leaked or attached after destroy');
   assert(errors.length === 0, 'Runtime errors: ' + errors.join('; '));
-  await page.unroute('**/vendor/f1-models/*.glb');
+  await page.unroute('**/vendor/f1-models/*.glb*');
   const report = { status: 'PASS local per-team integration', models, field, ghost, requests, checks: ['11 team imports and wheel steering/rolling', 'original Apex import', 'latest team wins', 'own-team opponents', 'shared geometry survives player swap', 'independent brake glows', 'matching ghost playback and rolling', 'last lease and destroy disposal', 'visible failure and retry', 'start waits for models', 'late decoded result disposed'], limits: ['Software renderer only; full reference appearance, active aero, accurate team POV and real-GPU performance remain unqualified.'] };
   return report;
-  } finally { await page.unroute('**/vendor/f1-models/*.glb'); page.off('pageerror', onError); await context.close(); }
+  } finally { await page.unroute('**/vendor/f1-models/*.glb*'); page.off('pageerror', onError); await context.close(); }
 }

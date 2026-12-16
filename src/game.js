@@ -7,6 +7,566 @@ const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 const lerp = (a, b, t) => a + (b - a) * t;
 const ENGINE_URL = typeof document !== 'undefined' && document.currentScript ? document.currentScript.src : '';
 
+const ARTICULATED_COCKPITS = {
+  alpine: { presentation: 'a526-articulated-v1', prefix: 'A526', driver: 'Alpine A526 articulated steering', shades: [0x22426f, 0xe9e6ed], sleeve: 0x245286 },
+  racingbulls: { presentation: 'vcarb03-articulated-v1', prefix: 'VCARB03', driver: 'Racing Bulls VCARB 03 articulated steering', shades: [0x303341, 0x181b25], sleeve: 0x35447c },
+  haas: { presentation: 'vf26-articulated-v1', prefix: 'VF26', driver: 'Haas VF-26 articulated steering', shades: [0x262728, 0x141416], sleeve: 0xd9d9d9 },
+  williams: { presentation: 'fw48-articulated-v1', prefix: 'FW48', driver: 'Williams FW48 articulated steering', shades: [0xefeeee, 0xb7c1ce], sleeve: 0xc6cbd6 },
+  aston: { presentation: 'amr26-articulated-v1', prefix: 'AMR26', driver: 'Aston Martin AMR26 articulated steering', shades: [0x244d46, 0x162b27] },
+  cadillac: { presentation: 'mac26-articulated-v1', prefix: 'MAC26', driver: 'Cadillac MAC-26 articulated steering', shades: [0x42454b, 0x242528] },
+  mclaren: { presentation: 'mcl40-articulated-v1', prefix: 'MCL40', driver: 'McLaren articulated steering' },
+  audi: { presentation: 'r26-articulated-v1', prefix: 'R26', driver: 'Audi R26 articulated steering', shades: [0x494943, 0x30322e] },
+  redbull: { presentation: 'rb22-articulated-v1', prefix: 'RB22', driver: 'Red Bull RB22 articulated steering', shades: [0x263760, 0x1a243c] },
+};
+
+// Generated from the verified MCL40 steering sources.
+const mcl40Motion = (() => {
+const ik = (() => {
+const nominal=Object.freeze({upperArmM:.330,forearmToCuffM:.290,shoulderRig:[.800,.680,.190],
+ elbowFlexionGuardDegrees:[10,130],eyeRig:[.720,.920,0],hipProxyRig:[.980,.370,0],
+ status:'Authored adult nominal, not measured driver dimensions or a percentile; cuff is a geometric contact proxy.'});
+const sub=(a,b)=>a.map((v,k)=>v-b[k]),add=(a,b)=>a.map((v,k)=>v+b[k]),mul=(a,s)=>a.map(v=>v*s),dot=(a,b)=>a.reduce((n,v,k)=>n+v*b[k],0),cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],len=a=>Math.hypot(...a),unit=a=>mul(a,1/len(a)),clamp=x=>Math.max(-1,Math.min(1,x));
+const smooth=(a,b,x)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*t*(10-15*t+6*t*t);};
+function solveTwoLink({shoulder,cuff,wristDirection,phi=0,poleOut=.3,L1=nominal.upperArmM,L2=nominal.forearmToCuffM}){
+ const delta=sub(cuff,shoulder),distance=len(delta),axis=unit(delta),flexion=Math.acos(clamp((distance*distance-L1*L1-L2*L2)/(2*L1*L2)))*180/Math.PI;
+ if(distance>L1+L2||distance<Math.abs(L1-L2))return{reachable:false,distance,overReachM:Math.max(0,distance-L1-L2),reason:'Target outside exact fixed-segment reach; no stretched output'};
+ const along=(L1*L1-L2*L2+distance*distance)/(2*distance),radius=Math.sqrt(Math.max(0,L1*L1-along*along)),side=shoulder[2]<0?-1:1,pole=[0,-1,side*poleOut],u=unit(sub(pole,mul(axis,dot(pole,axis)))),v=unit(cross(axis,u));
+ const elbow=add(add(shoulder,mul(axis,along)),mul(add(mul(u,Math.cos(phi)),mul(v,Math.sin(phi))),radius)),upper=unit(sub(elbow,shoulder)),forearm=unit(sub(cuff,elbow));
+ return{reachable:true,shoulder,cuff,elbow,distance,phi,elbowCircleRadiusM:radius,upperLengthM:len(sub(elbow,shoulder)),forearmLengthM:len(sub(cuff,elbow)),elbowFlexionDegrees:flexion,
+  elbowGuard: flexion>=nominal.elbowFlexionGuardDegrees[0]&&flexion<=nominal.elbowFlexionGuardDegrees[1],wristAxisDeflectionDegrees:Math.acos(clamp(dot(forearm,unit(wristDirection))))*180/Math.PI,upperDirection:upper,forearmDirection:forearm};
+}
+return { smooth, solveTwoLink };
+})();
+
+const rails = (() => {
+const gripRadius = .018;
+const gripSpine = [
+  [.010, .058, .080], [.010, .072, .122], [.010, .040, .152],
+  [.010, -.040, .152], [.010, -.084, .125], [.010, -.076, .066],
+];
+return { gripRadius, gripSpine };
+})();
+
+const glove = (() => {
+const { gripRadius, gripSpine } = rails;
+const radialGap = .0008;
+const fingerSpecs = [
+  { name: 'index', offset: -.023, width: .0146, length: .050 },
+  { name: 'middle', offset: -.0075, width: .0148, length: .056 },
+  { name: 'ring', offset: .008, width: .0145, length: .052 },
+  { name: 'pinky', offset: .023, width: .0127, length: .045 },
+];
+
+function lattice(T, columns, rows, vertex) {
+  const positions = [], indices = [];
+  const stride = columns + 1;
+  const layer = stride * (rows + 1);
+  for (let depth = 0; depth < 2; depth++) {
+    for (let j = 0; j <= rows; j++) {
+      for (let i = 0; i <= columns; i++) positions.push(...vertex(i / columns, j / rows, depth).toArray());
+    }
+  }
+  const quad = (a, b, c, d) => indices.push(a, b, c, a, c, d);
+  for (let j = 0; j < rows; j++) {
+    for (let i = 0; i < columns; i++) {
+      const a = j * stride + i;
+      quad(a, a + stride, a + stride + 1, a + 1);
+      quad(a + layer, a + layer + 1, a + layer + stride + 1, a + layer + stride);
+    }
+  }
+  for (let i = 0; i < columns; i++) {
+    const b = rows * stride + i;
+    quad(i, i + 1, i + 1 + layer, i + layer);
+    quad(b, b + layer, b + 1 + layer, b + 1);
+  }
+  for (let j = 0; j < rows; j++) {
+    const l = j * stride, r = l + columns;
+    quad(l, l + layer, l + stride + layer, l + stride);
+    quad(r, r + stride, r + stride + layer, r + layer);
+  }
+  const geometry = new T.BufferGeometry();
+  geometry.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  // The source rail and finger order can be mirrored. Orient each closed part outward.
+  const vector = new T.Vector3(), cross = new T.Vector3();
+  let signedVolume = 0;
+  for (let i = 0; i < indices.length; i += 3) {
+    vector.fromArray(positions, indices[i] * 3);
+    cross.crossVectors(new T.Vector3().fromArray(positions, indices[i + 1] * 3),
+      new T.Vector3().fromArray(positions, indices[i + 2] * 3));
+    signedVolume += vector.dot(cross);
+  }
+  if (signedVolume < 0) {
+    for (let i = 0; i < indices.length; i += 3) [indices[i + 1], indices[i + 2]] = [indices[i + 2], indices[i + 1]];
+    geometry.setIndex(indices);
+  }
+  geometry.computeVertexNormals();
+  geometry.computeBoundingBox();
+  return { geometry, innerVertexCount: layer };
+}
+
+function gripFrame(T, rail) {
+  const curve = new T.CatmullRomCurve3(gripSpine.map(([x, y, z]) => new T.Vector3(x, y, rail * z)));
+  const length = curve.getLength();
+  const back = new T.Vector3(-1, 0, 0);
+  const section = unit => {
+    const c = curve.getPointAt(unit);
+    const axial = curve.getTangentAt(unit).normalize();
+    const out = new T.Vector3(0, 0, rail);
+    out.addScaledVector(axial, -out.dot(axial)).normalize();
+    return { c, axial, out };
+  };
+  return { curve, length, back, section };
+}
+
+function makeGlove(T, rail, station, handedness, openAmount = 0, roll = 0) {
+  const spine = gripFrame(T, rail);
+  const orientation = rail === handedness ? 1 : -1;
+  const point = (offset, angle, radius) => {
+    const { c, out } = spine.section(station + orientation * offset / spine.length);
+    return c.addScaledVector(spine.back, Math.cos(angle + roll) * radius).addScaledVector(out, Math.sin(angle + roll) * radius);
+  };
+  const base = gripRadius + radialGap;
+  const palm = lattice(T, 10, 10, (s, u, outer) => {
+    const offset = (s - .5) * .069 * (.88 + .12 * Math.sin(Math.PI * u));
+    const radius = base + .0015 * (2 * s - 1) ** 4 +
+      outer * (.008 + .010 * Math.sin(Math.PI * u) * Math.sin(Math.PI * s));
+    return point(offset, -.16 + .98 * u, radius);
+  });
+  function digit(spec, start, direction) {
+    const thickness = spec.name === 'thumb' ? .0065 : .006;
+    const nominal = base + thickness;
+    const startAngle = start + roll;
+    const curvature = (1 - .81 * openAmount) / nominal;
+    return lattice(T, 5, 14, (s, u, outer) => {
+      const taper = 1 - .52 * Math.pow(u, 5) - .11 * Math.pow(1 - u, 3);
+      const offset = spec.offset + (s - .5) * spec.width * taper;
+      const { c, out } = spine.section(station + orientation * offset / spine.length);
+      const radial = spine.back.clone().multiplyScalar(Math.cos(startAngle)).addScaledVector(out, Math.sin(startAngle));
+      const along = spine.back.clone().multiplyScalar(-Math.sin(startAngle) * direction)
+        .addScaledVector(out, Math.cos(startAngle) * direction);
+      const turn = curvature * spec.length * u;
+      const center = c.addScaledVector(radial, nominal - (1 - Math.cos(turn)) / curvature)
+        .addScaledVector(along, Math.sin(turn) / curvature);
+      const normal = radial.multiplyScalar(Math.cos(turn)).addScaledVector(along, Math.sin(turn));
+      const width = thickness * (.8 + .2 * Math.sin(Math.PI * s)) * (1 - .33 * u ** 4);
+      return center.addScaledVector(normal, outer ? width : -width);
+    });
+  }
+  const parts = [{ name: 'palm', ...palm }, ...fingerSpecs.map(spec => ({ name: spec.name, ...digit(spec, .70, 1) }))];
+  parts.push({ name: 'thumb', ...digit({ name: 'thumb', offset: -.031, width: .015, length: .033 }, -.09, -1) });
+  const { c, axial, out } = spine.section(station);
+  axial.multiplyScalar(orientation);
+  // Rotate the glove registration about the actual curved rail cross section.
+  const palmBack = spine.back.clone().multiplyScalar(Math.cos(roll)).addScaledVector(out, Math.sin(roll));
+  const palmOut = out.clone().multiplyScalar(Math.cos(roll)).addScaledVector(spine.back, -Math.sin(roll));
+  const wrist = c.clone().addScaledVector(palmBack, .067).addScaledVector(axial, .049).addScaledVector(palmOut, .021);
+  const cuff = wrist.clone().addScaledVector(palmBack, .045).addScaledVector(axial, .015).addScaledVector(palmOut, .009);
+  const palmRoot = point(.011, .16, base + .012);
+  const cuffPath = new T.CubicBezierCurve3(palmRoot,
+    palmRoot.clone().addScaledVector(palmBack, .028), wrist.clone().addScaledVector(axial, -.009), cuff);
+  const junction = new T.TubeGeometry(cuffPath, 17, .0215, 16);
+  junction.computeBoundingBox();
+  parts.push({ name: 'wrist-and-cuff', geometry: junction, innerVertexCount: 0 });
+  return { parts, wrist, cuff, rail, station, handedness, openAmount };
+}
+return { handAt: makeGlove, gripFrame };
+})();
+
+const bone = (() => {
+const { solveTwoLink } = ik;
+function segment(T, curve, a, b) {
+  return {
+    getPoint(t, out = new T.Vector3()) {
+      return out.copy(curve.getPoint(a + (b - a) * t));
+    },
+    getTangent(t, out = new T.Vector3()) {
+      const k = a + (b - a) * t;
+      const before = curve.getPoint(Math.max(0, k - .00025));
+      const after = curve.getPoint(Math.min(1, k + .00025));
+      return out.copy(after).sub(before).normalize();
+    },
+  };
+}
+
+function boneSweep(T, shoulder, wrist, cuff, side, pole, elbowBlend = .053, cuffTurn = .047, garmentYaw = 0) {
+  const desired = wrist.clone().sub(cuff).normalize();
+  const solved = solveTwoLink({
+    shoulder: shoulder.toArray(), cuff: wrist.toArray(), wristDirection: desired.toArray(),
+    phi: side * pole, poleOut: .15, L1: .330, L2: .270,
+  });
+  if (!solved.reachable) return null;
+
+  desired.applyAxisAngle(new T.Vector3(0,1,0),side * garmentYaw);
+  const elbow = new T.Vector3(...solved.elbow);
+  const upper = elbow.clone().sub(shoulder).normalize();
+  const fore = cuff.clone().sub(elbow).normalize();
+  const upperEnd = elbow.clone().addScaledVector(upper, -elbowBlend);
+  const foreStart = elbow.clone().addScaledVector(fore, elbowBlend);
+  const foreEnd = cuff.clone().addScaledVector(fore, -cuffTurn);
+  const path = new T.CurvePath();
+  path.add(new T.LineCurve3(shoulder, upperEnd));
+  path.add(new T.CubicBezierCurve3(
+    upperEnd, elbow.clone().addScaledVector(upper, -elbowBlend * .32),
+    elbow.clone().addScaledVector(fore, elbowBlend * .32), foreStart,
+  ));
+  path.add(new T.LineCurve3(foreStart, foreEnd));
+  path.add(new T.CubicBezierCurve3(
+    foreEnd, foreEnd.clone().addScaledVector(fore, cuffTurn * .44),
+    cuff.clone().addScaledVector(desired, -cuffTurn * .31), cuff,
+  ));
+
+  return {
+    solved, cuff, shoulder, wrist, elbow, desired,
+    curves: [segment(T, path, 0, .5), segment(T, path, .5, 1)],
+    garmentBlend: 1,
+  };
+}
+return { boneSweep };
+})();
+
+const first = (() => {
+const { handAt: makeGlove } = glove;
+const { smooth } = ik;
+const toRadians = Math.PI / 180;
+const release = 74;
+const parked = release + 21;
+const neutralStation = .31;
+const inwardRoll = -54 * toRadians;
+
+function wheelFrame(T, angle) {
+  return new T.Matrix4().makeRotationZ(-.28).setPosition(.520, .758, 0)
+    .multiply(new T.Matrix4().makeRotationX(angle));
+}
+function transportGlove(glove, matrix) {
+  for (const part of glove.parts) part.geometry.applyMatrix4(matrix);
+  glove.wrist.applyMatrix4(matrix);
+  glove.cuff.applyMatrix4(matrix);
+  return glove;
+}
+function seated(T, rail, station, side) {
+  return { ...makeGlove(T, rail, station, side, 0, inwardRoll), seat: { rail, station }, transfer: 'seated grip' };
+}
+function withdrawal(T, angle, side, time) {
+  const opening = .5 * smooth(0, 2, time) + .5 * smooth(3, 4, time);
+  const rear = -.015 * smooth(2, 3, time) - .010 * smooth(4, 5, time)
+    - .010 * smooth(6, 7, time) - .025 * smooth(11, 14, time);
+  const glove = makeGlove(T, side, neutralStation, side, opening, inwardRoll);
+  const orientation = new T.Matrix3().setFromMatrix4(wheelFrame(T, angle).invert());
+  const shift = new T.Vector3(rear, 0, 0).applyMatrix3(orientation);
+  return { ...transportGlove(glove, new T.Matrix4().makeTranslation(shift.x, shift.y, shift.z)),
+    seat: null, transfer: time <= 4 ? 'opening fingers' : 'releasing rearward' };
+}
+function park(T, angle, side, degrees) {
+  const end = release + 14;
+  const leaving = Math.sign(angle) * end * toRadians;
+  const atExit = wheelFrame(T, leaving);
+  const start = withdrawal(T, leaving, side, 14).wrist.applyMatrix4(atExit);
+  const stop = new T.Vector3(.34, .63, side * .10);
+  const path = new T.CubicBezierCurve3(start, start.clone().add(new T.Vector3(-.015, 0, 0)),
+    new T.Vector3(.345, .655, side * .092), stop);
+  const t = smooth(end, parked, degrees);
+  const rotation = new T.Quaternion().setFromRotationMatrix(atExit).slerp(new T.Quaternion(), t);
+  const glove = makeGlove(T, side, neutralStation + (.44 - neutralStation) * t,
+    side, 1 - .68 * t, inwardRoll * (1 - t));
+  const atWrist = new T.Matrix4().makeRotationFromQuaternion(rotation).setPosition(path.getPoint(t));
+  const fromWrist = new T.Matrix4().makeTranslation(-glove.wrist.x, -glove.wrist.y, -glove.wrist.z);
+  const matrix = wheelFrame(T, angle).invert().multiply(atWrist).multiply(fromWrist);
+  return { ...transportGlove(glove, matrix), seat: null, transfer: t < 1 ? 'settling below wheel' : 'low stow' };
+}
+
+function handAt(T, angle, side) {
+  const degrees = Math.abs(angle) / toRadians;
+  if (degrees <= release) return seated(T, side, neutralStation, side);
+  if (angle * side < 0) {
+    const slide = .12 * smooth(96, 112, degrees);
+    return seated(T, side, neutralStation + slide, side);
+  }
+  if (degrees <= release + 14) return withdrawal(T, angle, side, degrees - release);
+  return park(T, angle, side, degrees);
+}
+return { handAt, wheelFrame, toRadians };
+})();
+
+const motion = (() => {
+const { gripFrame, handAt: makeGlove } = glove;
+const { smooth } = ik;
+const { boneSweep } = bone;
+const { handAt: firstMotion, wheelFrame, toRadians: rad } = first;
+const inward = -54 * rad;
+const otherRoll = -36 * rad;
+const supportStation = .59;
+const pickup = 96;
+const arrive = 111;
+const latch = arrive + 6;
+const secondRelease = 121;
+const secondPark = secondRelease + 20;
+
+function transformed(glove, matrix) {
+  glove.parts.forEach(part => part.geometry.applyMatrix4(matrix));
+  glove.wrist.applyMatrix4(matrix);
+  glove.cuff.applyMatrix4(matrix);
+  return glove;
+}
+function moveBack(T, glove, angle, x) {
+  const local = new T.Vector3(x, 0, 0)
+    .applyMatrix3(new T.Matrix3().setFromMatrix4(wheelFrame(T, angle).invert()));
+  return transformed(glove, new T.Matrix4().makeTranslation(local.x, local.y, local.z));
+}
+function registration(T, rail, station, side) {
+  const frame = gripFrame(T, rail);
+  const axial = frame.section(station).axial.multiplyScalar(rail === side ? 1 : -1);
+  const cross = new T.Vector3().crossVectors(frame.back, axial).normalize();
+  return new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(frame.back, axial, cross));
+}
+function entering(T, angle, side, degrees) {
+  const a = makeGlove(T, side, .44, side, .32);
+  const b = makeGlove(T, -side, .30, side, 1, otherRoll);
+  const sign = Math.sign(angle);
+  const endpoint = wheelFrame(T, sign * arrive * rad);
+  const start = new T.Vector3(.34, .63, side * .10);
+  const finish = b.wrist.clone().applyMatrix4(endpoint).add(new T.Vector3(-.060, 0, 0));
+  const curve = new T.CubicBezierCurve3(start, new T.Vector3(.345, .73, side * .125),
+    new T.Vector3(.385, .81, side * .13), finish);
+  const t = smooth(pickup, arrive, degrees);
+  const first = registration(T, side, .44, side);
+  const last = registration(T, -side, .30, side);
+  const orientation = first.clone().slerp(new T.Quaternion().setFromRotationMatrix(endpoint).multiply(last), t);
+  const sourceInverse = first.invert(), targetInverse = last.invert();
+  const inverse = wheelFrame(T, angle).invert();
+  const wristCar = curve.getPoint(t);
+  const interpolate = (s, goal) => s.sub(a.wrist).applyQuaternion(sourceInverse)
+    .lerp(goal.sub(b.wrist).applyQuaternion(targetInverse), t)
+    .applyQuaternion(orientation).add(wristCar).applyMatrix4(inverse);
+  const va = new T.Vector3(), vb = new T.Vector3();
+  const parts = a.parts.map((part, i) => {
+    const geometry = part.geometry.clone();
+    const position = geometry.attributes.position;
+    const other = b.parts[i].geometry.attributes.position;
+    for (let j = 0; j < position.count; j++) {
+      const v = interpolate(va.fromBufferAttribute(position, j), vb.fromBufferAttribute(other, j));
+      position.setXYZ(j, v.x, v.y, v.z);
+    }
+    geometry.computeVertexNormals();
+    geometry.computeBoundingBox();
+    return { ...part, geometry };
+  });
+  return { parts, wrist: wristCar.clone().applyMatrix4(inverse),
+    cuff: interpolate(a.cuff.clone(), b.cuff.clone()), seat: null, transfer: 'approaching upper rail' };
+}
+function secondExit(T, angle, side, degrees) {
+  const dr = degrees - secondRelease;
+  const rear = -.015 * smooth(2, 3, dr) - .065 * smooth(4, 10, dr);
+  const opening = .5 * smooth(0, 2, dr) + .5 * smooth(3, 4, dr);
+  if (dr <= 10) {
+    const released = makeGlove(T, side, supportStation, side, opening, inward);
+    return { ...moveBack(T, released, angle, rear), seat: null, transfer: 'upper grip release' };
+  }
+  const exitAngle = Math.sign(angle) * (secondRelease + 10) * rad;
+  const exitFrame = wheelFrame(T, exitAngle);
+  const anchor = makeGlove(T, side, supportStation, side, 1, inward).wrist
+    .applyMatrix4(exitFrame).add(new T.Vector3(-.08, 0, 0));
+  const path = new T.CubicBezierCurve3(anchor, anchor.clone().add(new T.Vector3(-.035, -.020, side * .127)),
+    new T.Vector3(.34, .67, side * .142), new T.Vector3(.34, .63, side * .10));
+  const t = smooth(secondRelease + 10, secondPark, degrees);
+  const orientation = new T.Quaternion().setFromRotationMatrix(exitFrame).slerp(new T.Quaternion(), t);
+  const g = makeGlove(T, side, supportStation + (.44 - supportStation) * t, side, 1 - .68 * t, inward * (1 - t));
+  const relative = new T.Matrix4().makeTranslation(-g.wrist.x, -g.wrist.y, -g.wrist.z);
+  const world = new T.Matrix4().makeRotationFromQuaternion(orientation).setPosition(path.getPoint(t));
+  return { ...transformed(g, wheelFrame(T, angle).invert().multiply(world).multiply(relative)),
+    seat: null, transfer: t < 1 ? 'lowering released glove' : 'low stow' };
+}
+
+function handAt(T, angle, side) {
+  const d = Math.abs(angle) / rad, rising = angle * side < 0;
+  if (d <= 74 || (!rising && d <= pickup)) return firstMotion(T, angle, side);
+  if (rising) {
+    if (d > secondRelease) return secondExit(T, angle, side, d);
+    const station = .31 + .28 * smooth(87, 106, d);
+    return { ...makeGlove(T, side, station, side, 0, inward), seat: { rail: side, station }, transfer: 'supporting original rail' };
+  }
+  if (d < arrive) return entering(T, angle, side, d);
+  if (d < latch) {
+    const open = 1 - smooth(arrive + 4, latch, d);
+    const shift = -.06 * (1 - smooth(arrive, arrive + 4, d));
+    const glove = makeGlove(T, -side, .30, side, open, otherRoll);
+    return { ...moveBack(T, glove, angle, shift), seat: null, transfer: 'closing on upper rail' };
+  }
+  const station = .30 + .30 * smooth(130, 153, d);
+  const roll = otherRoll + (inward - otherRoll) * smooth(130, 148, d);
+  return { ...makeGlove(T, -side, station, side, 0, roll), seat: { rail: -side, station }, transfer: 'regrasped' };
+}
+
+function fitHandRoute(T, angle, side, wrist, cuff, _stock, rigDelta, risingElbowDegrees = 0) {
+  const degrees = Math.abs(angle) / rad;
+  const rising = angle * side < 0;
+  const departure = 1.25 * Math.min(31, Math.max(0, degrees - 59)) * smooth(59, 66, degrees);
+  const pole = rising ? (30 - departure - 1.25 * smooth(90, 108, degrees) +
+    -8 * smooth(128, 130, degrees) + 48 * smooth(132.2, 137.5, degrees)) :
+    30 - 10 * smooth(pickup, arrive, degrees) + 10 * smooth(arrive, latch + 3, degrees) +
+    7 * smooth(131, 135, degrees) * (1 - smooth(138, 143, degrees));
+  const shoulder = new T.Vector3(.085, .670, side * .169).sub(rigDelta);
+  const correction = rising ? risingElbowDegrees * smooth(44, 55, degrees) * (1 - smooth(68, 80, degrees)) : 0;
+  return boneSweep(T, shoulder, wrist, cuff, side, (pole + correction) * rad, .057, .043, 0);
+}
+return { handAt, fitHandRoute };
+})();
+
+const sleeve = (() => {
+const fit = Object.freeze({
+  shoulderCar: [.085, .670, .169],
+  upperM: .330,
+  forearmM: .270,
+  poleOut: .15,
+  parkedWristHub: [-.122, -.142, .152],
+  rings: 25,
+  ringSegments: 24,
+});
+
+function writeSleeve(T, geometry, path) {
+  const centers = [], radii = [];
+  const positions = geometry.attributes.position;
+  const center = new T.Vector3(), axis = new T.Vector3();
+  const reference = new T.Vector3(), across = new T.Vector3(), up = new T.Vector3(), surface = new T.Vector3();
+  for (let i = 0; i < fit.rings; i++) {
+    const t = i / (fit.rings - 1);
+    const curve = path.curves[i <= 12 ? 0 : 1];
+    const local = i <= 12 ? t * 2 : (t - .5) * 2;
+    curve.getPoint(local, center);
+    curve.getTangent(local, axis);
+    reference.set(0, Math.abs(axis.z) > .9 ? 1 : 0, Math.abs(axis.z) > .9 ? 0 : 1);
+    across.crossVectors(axis, reference).normalize();
+    up.crossVectors(axis, across);
+    centers.push(center.toArray());
+    let radius = 0;
+    for (let j = 0; j <= fit.ringSegments; j++) {
+      const angle = j / fit.ringSegments * 2 * Math.PI;
+      const base = .045 - .023 * t + .004 * Math.sin(t * Math.PI) +
+        .0018 * Math.sin(t * 38 + angle * 3) * Math.sin(t * Math.PI);
+      surface.copy(center).addScaledVector(across, Math.cos(angle) * base)
+        .addScaledVector(up, Math.sin(angle) * base * .86);
+      positions.setXYZ(i * (fit.ringSegments + 1) + j, surface.x, surface.y, surface.z);
+      radius = Math.max(radius, center.distanceTo(surface));
+    }
+    radii.push(radius);
+  }
+  positions.needsUpdate = true;
+  geometry.computeVertexNormals();
+  geometry.computeBoundingSphere();
+  return { centers, radii };
+}
+return { fit, writeSleeve };
+})();
+
+const { wheelFrame } = first;
+const { handAt, fitHandRoute } = motion;
+const { fit, writeSleeve } = sleeve;
+
+function createDriver(T, group, spin, stockDashboard, suitMaterial, gloveShades = [0x161a1e, 0x20232a], risingElbowDegrees = 0, sleeveShade) {
+  const sleeveMaterial = suitMaterial.clone();
+  if (sleeveShade !== undefined) sleeveMaterial.color.setHex(sleeveShade).convertSRGBToLinear();
+  const gloveMaterials = gloveShades.map(shade =>
+    new T.MeshStandardMaterial({ color: new T.Color(shade).convertSRGBToLinear(), roughness: .92,
+      envMapIntensity: .22 }));
+  const frameOffset = new T.Vector3();
+  const arms = [-1, 1].map(side => {
+    const label = side < 0 ? 'left' : 'right';
+    const geometry = new T.BufferGeometry();
+    const stride = fit.ringSegments + 1;
+    const positions = new T.Float32BufferAttribute(new Float32Array(fit.rings * stride * 3), 3)
+      .setUsage(T.DynamicDrawUsage);
+    geometry.setAttribute('position', positions);
+    const indices = [], uv = [];
+    for (let j = 0; j < fit.rings; j++) for (let i = 0; i < stride; i++) {
+      uv.push(i / fit.ringSegments, j / (fit.rings - 1));
+      if (j + 1 === fit.rings || i + 1 === stride) continue;
+      const a = j * stride + i;
+      indices.push(a, a + 1, a + stride, a + 1, a + stride + 1, a + stride);
+    }
+    geometry.setIndex(indices);
+    geometry.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
+    const sleeve = new T.Mesh(geometry, sleeveMaterial);
+    sleeve.name = 'MCL40_sleeve_' + label;
+    group.add(sleeve);
+    const glove = new T.Group();
+    glove.name = 'MCL40_glove_' + label;
+    spin.add(glove);
+    return { side, sleeve, glove };
+  });
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 266;
+  const ctx = canvas.getContext('2d');
+  const dashboard = new T.CanvasTexture(canvas);
+  dashboard.encoding = T.sRGBEncoding;
+  dashboard.flipY = false;
+  dashboard.anisotropy = 4;
+  let dashboardVersion = -1;
+  function refreshDisplay() {
+    if (dashboardVersion === stockDashboard.version) return;
+    dashboardVersion = stockDashboard.version;
+    ctx.fillStyle = '#050708';
+    ctx.fillRect(0, 0, 512, 266);
+    ctx.drawImage(stockDashboard.image, 64, 5);
+    ctx.fillStyle = '#549b49';
+    ctx.fillRect(61, 1, 368, 4);
+    ctx.fillStyle = '#85d3b4';
+    ctx.fillRect(461, 34, 7, 195);
+    dashboard.needsUpdate = true;
+  }
+  function updatePose(angle) {
+    const frame = wheelFrame(T, angle).scale(spin.scale);
+    for (const { side, sleeve, glove } of arms) {
+      const hand = handAt(T, angle, side);
+      const wrist = hand.wrist.clone().applyMatrix4(frame);
+      const cuff = hand.cuff.clone().applyMatrix4(frame);
+      const route = fitHandRoute(T, angle, side, wrist, cuff, null, frameOffset, risingElbowDegrees);
+      writeSleeve(T, sleeve.geometry, route);
+      glove.userData.seat = hand.seat;
+      glove.userData.transfer = hand.transfer;
+      glove.userData.cuff = cuff.toArray();
+      for (const [i, part] of hand.parts.entries()) {
+        const existing = glove.children[i];
+        if (!existing) {
+          for (const attribute of [part.geometry.index, part.geometry.attributes.position, part.geometry.attributes.normal]) {
+            attribute.setUsage(T.DynamicDrawUsage);
+          }
+          const mesh = new T.Mesh(part.geometry, gloveMaterials[part.name === 'palm' ? 0 : 1]);
+          mesh.name = part.name;
+          mesh.frustumCulled = false;
+          glove.add(mesh);
+          continue;
+        }
+        for (const key of ['position', 'normal']) {
+          const attribute = existing.geometry.attributes[key];
+          attribute.array.set(part.geometry.attributes[key].array);
+          attribute.needsUpdate = true;
+        }
+        existing.geometry.index.array.set(part.geometry.index.array);
+        existing.geometry.index.needsUpdate = true;
+        part.geometry.dispose();
+      }
+    }
+  }
+  function dispose() {
+    dashboard.dispose();
+    for (const { sleeve, glove } of arms) {
+      sleeve.removeFromParent();
+      sleeve.geometry.dispose();
+      glove.removeFromParent();
+      for (const part of glove.children) part.geometry.dispose();
+    }
+    sleeveMaterial.dispose();
+    gloveMaterials.forEach(material => material.dispose());
+  }
+  refreshDisplay();
+  updatePose(0);
+  return { dashboard, refreshDisplay, updatePose, dispose };
+}
+return { createDriver };
+})();
+
+
 // ---------------- Tracks: three fictional, three real layouts ----------------
 // Control points of a closed centripetal Catmull-Rom, clockwise, in metres. Every layout shares the same start straight
 // (z = 0, x from -500 to 450, entered through [-640,45],[-600,-5] so it comes out straight) so the pit building, grandstands and gantry fit; keep other track 120 m clear of it and
@@ -624,6 +1184,14 @@ const TEAMS = [
   ['haas', 'Haas', 0xf0f0f0, 0xe6002b], ['audi', 'Audi', 0x9a9da1, 0xe00a1e], ['cadillac', 'Cadillac', 0x18181b, 0xf2f2f2],
 ];
 const teamDef = (id) => TEAMS.find(t => t[0] === id) || TEAMS[0];
+// Presentation palettes for the shared cockpit, not measured team cockpit or race-suit specifications.
+// Ferrari alone has a separate reference-led POV trial in the asset catalog.
+const COCKPIT_STYLES = {
+  apex: [0x101823, 0x14171d], mclaren: [0x5e2809, 0x17191c], ferrari: [0x961b13, 0x961b13],
+  redbull: [0x10162e, 0x151923], mercedes: [0x101d1c, 0x131b1b], aston: [0x082c26, 0x101e1a],
+  alpine: [0x102b4b, 0x151a24], williams: [0x0c1c43, 0x121827], racingbulls: [0x18254b, 0x171a24],
+  haas: [0x242429, 0x1a1b20], audi: [0x25262a, 0x1b1c20], cadillac: [0x151519, 0x18191d],
+};
 // a team's colour for timing screens: the body colour, or the accent when the body is too dark to read on a dark panel
 const teamColor = (id) => { const [, , body, acc] = teamDef(id), lum = (c) => 0.3 * (c >> 16) + 0.59 * (c >> 8 & 255) + 0.11 * (c & 255); return '#' + (lum(body) > 70 ? body : lum(acc) > 70 ? acc : 0x8f9bb3).toString(16).padStart(6, '0'); };
 
@@ -1849,6 +2417,11 @@ function create(canvas, opts = {}) {
         const bounds = new THREE.Box3().setFromObject(model);
         if (![...bounds.min.toArray(), ...bounds.max.toArray()].every(Number.isFinite) || wheelsOf(model).length !== 4) throw Error('Invalid model geometry');
         model.userData.modelTeam = id; model.userData.modelSha = entry ? entry.sha256 : 'original-apex';
+        applyPaintSupportRuntime(model,entry,gltf.animations||[]);
+        if(entry && entry.wheelPresentation){
+          model.userData.wheelPresentation=JSON.parse(JSON.stringify(entry.wheelPresentation));
+          if(!hasReviewedWheelPolicy(model))throw Error('Unqualified complete-wheel presentation');
+        }
         model.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
         resolve(model);
       } catch (error) { disposeCarTemplate(m); reject(error); }
@@ -1875,13 +2448,306 @@ function create(canvas, opts = {}) {
       }
     } };
   }
+const REVIEWED_COMPLETE_WHEEL_POLICY={"schema":1,"policy":"mclaren-complete-wheels-dry-v1","modelSha256":"39686dd19a6fb4bb93eba9b59fa435b66b06829870619a293a63bf8787637c6a","maskPngSha256":"86f7c0463f12d60a635b2a75f4427efed86a9a24864768e4bcd4d34819b7b28f","suspensionProfile":"mclaren-inferred-source-hub-v1","aiCompound":"own-sim","wetCockpit":"shared-proxies"};
+const MCLAREN_FRONT_AERO_SHA="7809f11cc57486539a1d319650eeb5ae8189b96c065c6f820a4e448023830741";
+const FERRARI_ROAD_WHEELS_SHA="346d6ae107ce5157a9ab66406b2336a05126718676825d3ab1f8ce5b8d6bc1dc";
+const FERRARI_REAR_AERO_SHA="68535f5026991d13555e07b692cbd107cc9d22526bd27456d27c34b0aae731e3";
+const FERRARI_REAR_AERO_POV_SHA="f8cca03f9090bc2695c7d381ffd8a6d6904045ad8d62ae98391122a2e24e33da";
+const FERRARI_FLANKS_SHA="c28434495ec3bb7361a4f289200d49fd546b81994137d53fca91d869950393a9";
+const FERRARI_FLANKS_POV_SHA="405ccedfb80b06c0f1a6026a004c37f9581933adcd1a9b40d98646a93addf26a";
+const FERRARI_COVER_SHA="354abfaef0a9dc06a20637a6d02afcda93984d9c2087c7dacb453d0bd2a51cbf";
+const FERRARI_COVER_POV_SHA="2ec4fb6f5e5d638aefc4c2cc46fe86522e6ed475a0ca1eb85f5071b4ef8f176a";
+const FERRARI_ROAD_WHEELS_MATERIAL="SF-26 BBS rims and Pirelli road tyres";
+const ASTON_ROAD_WHEELS_SHA="0e1f04de12670dd9c7d02b82132e496e14d082f7e66d8320e8686d1ce4b8df03";
+const ASTON_ROAD_WHEELS_MATERIAL="AMR26 Melbourne Pirelli tyres and CELSIUS covers";
+const CADILLAC_ROAD_WHEELS_SHA="00c462d3c3e92c3d4b0abf1598afe37fdc27309d0c7cd4fcf293e5858f04061a";
+const CADILLAC_MELBOURNE_FLANKS_SHA="c2c1bbc618cd4f5555cbbcdd865f352e43281104ea420769b1a67052f1e32a78";
+const CADILLAC_MELBOURNE_FLANKS_COCKPIT_SHA="061e75c150c0b7ea40258e7eaf8950fdcff7b46b260eecdde44b3f5af39d1b67";
+const CADILLAC_MELBOURNE_RIGHT_SIDE_SHA="433733e7cb462d4a131aa64b69400119bff117b3eccd65000da7220d9f2fdd8e";
+const CADILLAC_MELBOURNE_COCKPIT_FINISH_SHA="b6a2f9c7af9af9e782f2b5571e551b07b451adb1babb26bb63220971bdf32ee3";
+const CADILLAC_BAHRAIN_WHEEL_FINISH_SHA="d5ec9b953c0adf7b96b8ba7128c17a708dd28047230ec154de5a245624275381";
+const CADILLAC_ROAD_WHEEL_REVISIONS=[CADILLAC_ROAD_WHEELS_SHA,CADILLAC_MELBOURNE_FLANKS_SHA,CADILLAC_MELBOURNE_RIGHT_SIDE_SHA];
+const CADILLAC_ROAD_WHEELS_MATERIAL="MAC-26 Melbourne wheels and Pirelli tyres";
+const AUDI_ROAD_WHEELS_SHA="e1f05349b220d7bf6a27ee47ab70363c9780385ed701ae6ff09ca2f04c3417ae";
+const AUDI_MELBOURNE_FLANKS_SHA="ff04e7fa1e811e2c32e58a743958b16cbe1ee2d9e50afbbfe20945a2e1f858b8";
+const AUDI_MELBOURNE_FLANKS_COCKPIT_SHA="d6b48cc05d6d237a200e2a8a59ad2e2ca76986b4f6a14e5e24a0506069eea958";
+const AUDI_MELBOURNE_COCKPIT_FINISH_SHA="35bb8275f72da9d2d1669fc876ae8f68a1f8955121f3152dce6ba7a35df37ae0";
+const AUDI_MELBOURNE_OUTER_HALO_SHA="6b7cdf3ee046f8dd0f70d6af1ff5bdd605305e5e9338e5439d45e7bd32316024";
+const AUDI_MELBOURNE_COAMING_SHA="4c5c6a5c7038fbfb34a2f20b2cee2eadb7851d37eb98cfa289f09c14c7135094";
+const AUDI_ROAD_WHEEL_REVISIONS=[AUDI_ROAD_WHEELS_SHA,AUDI_MELBOURNE_FLANKS_SHA,AUDI_MELBOURNE_OUTER_HALO_SHA];
+const AUDI_ROAD_WHEELS_MATERIAL="R26 Melbourne APP Tech rims and Pirelli tyres";
+const RACING_BULLS_SIDEWALL_SHA="e8e793777a0cfe85d37a6bbd702583ba1a6cddaa050d849a387dc2cd9f1b1258";
+const RACING_BULLS_SIDEWALL_MATERIAL="VCARB 03 2026 dry sidewall";
+// Qualified wheel-marking presentation. This source is embedded inside create().
+const wheelInstances=new WeakMap(),wheelMaskSamplers=new Map();let sourceWheelProfile=null;
+function hasReviewedWheelPolicy(model){
+  const p=model?.userData.wheelPresentation;
+  return model?.userData.modelTeam==='mclaren'&&(model.userData.modelSha===REVIEWED_COMPLETE_WHEEL_POLICY.modelSha256||model.userData.modelSha===MCLAREN_FRONT_AERO_SHA)&&p&&Object.keys(p).length===Object.keys(REVIEWED_COMPLETE_WHEEL_POLICY).length&&Object.entries(REVIEWED_COMPLETE_WHEEL_POLICY).every(([k,v])=>p[k]===v);
+}
+function cloneWheelMaterials(model){
+  const ferrari=model.userData.modelTeam==='ferrari'&&
+    [FERRARI_ROAD_WHEELS_SHA,FERRARI_REAR_AERO_SHA,FERRARI_FLANKS_SHA,FERRARI_COVER_SHA].includes(model.userData.modelSha);
+  const racingBulls=model.userData.modelTeam==='racingbulls'&&model.userData.modelSha===RACING_BULLS_SIDEWALL_SHA;
+  const aston=model.userData.modelTeam==='aston'&&model.userData.modelSha===ASTON_ROAD_WHEELS_SHA;
+  const cadillac=model.userData.modelTeam==='cadillac'&&CADILLAC_ROAD_WHEEL_REVISIONS.includes(model.userData.modelSha);
+  const audi=model.userData.modelTeam==='audi'&&AUDI_ROAD_WHEEL_REVISIONS.includes(model.userData.modelSha);
+  const wetSurface=ferrari||aston||cadillac||audi;
+  const projected=wetSurface||racingBulls;
+  if(!projected&&!hasReviewedWheelPolicy(model))return;
+  const expected=ferrari?FERRARI_ROAD_WHEELS_MATERIAL:aston?ASTON_ROAD_WHEELS_MATERIAL:
+    cadillac?CADILLAC_ROAD_WHEELS_MATERIAL:audi?AUDI_ROAD_WHEELS_MATERIAL:
+      racingBulls?RACING_BULLS_SIDEWALL_MATERIAL:'MCL40_COATED_MAGNESIUM_AND_DARK_RUBBER_STUDY';
+  const parts=[];
+  model.traverse(node=>{
+    if(node.userData.wheel===undefined)return;
+    const start=parts.length;
+    node.children[0].traverse(mesh=>{
+      if(mesh.isMesh&&(!projected||mesh.material.name===expected))parts.push(mesh);
+    });
+    if(parts.length!==start+1)throw Error('Expected one reviewed marking leaf per wheel assembly');
+  });
+  const originals=new Set(parts.map(mesh=>mesh.material));
+  if(parts.length!==4||originals.size!==1)throw Error('Expected four reviewed wheel marking leaves sharing one material');
+  const original=parts[0].material;
+  if(Array.isArray(original)||original.name!==expected||!original.roughnessMap||original.aoMap)throw Error('Unexpected reviewed wheel-marking material');
+  if(wetSurface&&(!original.emissiveMap||!original.normalMap||original.emissive.getHex()!==0||original.normalScale.lengthSq()!==0))throw Error('Incomplete wet tyre material');
+  const key=original.roughnessMap.uuid;let sampler=wheelMaskSamplers.get(key);
+  if(!sampler){
+    const texture=original.roughnessMap.clone();
+    if(!projected){texture.generateMipmaps=false;texture.minFilter=THREE.LinearFilter;texture.magFilter=THREE.LinearFilter;}
+    texture.needsUpdate=true;sampler={key,texture,users:0};wheelMaskSamplers.set(key,sampler);
+  }
+  sampler.users++;
+  const tint={value:new THREE.Color(1,1,1)},material=original.clone();
+  const wet=wetSurface?{value:0}:null;
+  material.onBeforeCompile=shader=>{
+    if(!shader.fragmentShader.includes('#include <roughnessmap_fragment>'))throw Error('Unexpected complete-wheel shader');
+    shader.uniforms.f1MarkTint=tint;shader.uniforms.f1MarkMap={value:sampler.texture};shader.fragmentShader='uniform vec3 f1MarkTint;\nuniform sampler2D f1MarkMap;\n'+shader.fragmentShader;
+    if (wet) {
+      shader.uniforms.f1WetEnabled=wet;
+      shader.uniforms.f1WetMap={value:original.emissiveMap};
+      shader.fragmentShader='uniform float f1WetEnabled;\nuniform sampler2D f1WetMap;\n'+shader.fragmentShader;
+    }
+    if(projected){
+      if(!shader.fragmentShader.includes('#include <map_fragment>'))throw Error('Unexpected sidewall color shader');
+      const ink='vec3(238.0,240.0,242.0)/255.0';
+      shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>','#include <map_fragment>\nfloat f1MarkSupport=texture2D(f1MarkMap,vUv).r;\nvec3 f1Baked=LinearTosRGB(vec4(diffuseColor.rgb,1.0)).rgb;\nvec3 f1MarkSrgb=LinearTosRGB(vec4(f1MarkTint,1.0)).rgb;\nvec3 f1Colored=max(vec3(0.0),f1Baked-('+ink+')*(vec3(1.0)-f1MarkSrgb)*f1MarkSupport);\ndiffuseColor.rgb=mix(pow((f1Colored+0.055)/1.055,vec3(2.4)),f1Colored/12.92,vec3(lessThanEqual(f1Colored,vec3(0.04045))));'+(wet?'\ndiffuseColor.rgb=mix(diffuseColor.rgb,texture2D(f1WetMap,vUv).rgb,f1WetEnabled);':''));
+    }else{
+      shader.fragmentShader=shader.fragmentShader.replace('#include <roughnessmap_fragment>','#include <roughnessmap_fragment>\nfloat f1MarkSupport=step(0.000001,texture2D(f1MarkMap,vUv).r);\ndiffuseColor.rgb*=mix(vec3(1.0),f1MarkTint,f1MarkSupport);');
+    }
+  };
+  material.customProgramCacheKey=()=>wetSurface?'f1-dry-and-wet-tyres-v1':projected?'racing-bulls-dry-print-v2':'mclaren-complete-wheels-print-no-mips-v2';
+  material.needsUpdate=true;
+  for(const mesh of parts)mesh.material=material;
+  wheelInstances.set(model,{tint,material,sampler,wet});
+}
+function updateWheelCompound(model,compound) {
+  const state=wheelInstances.get(model);
+  if(!state||state.compound===compound)return;
+  state.compound=compound;
+  const {tint,material,wet}=state;
+  if(wet) {
+    wet.value=compound==='wet'?1:0;
+    material.normalScale.setScalar(wet.value*.86);
+  }
+  if (compound==='soft'||compound==='medium') {
+    const colors=wet?[0xdc302a,0xefc700]:[0xb0120c,0xb89400];
+    tint.value.setHex(colors[compound==='soft'?0:1]).convertSRGBToLinear();
+  } else tint.value.setRGB(1,1,1);
+}
+function disposeWheelMaterials(model){const state=wheelInstances.get(model);if(!state)return;state.material.dispose();if(--state.sampler.users===0){state.sampler.texture.dispose();wheelMaskSamplers.delete(state.sampler.key)}wheelInstances.delete(model);}
+
+// Inferred isolated interface comparison only. No production import uses this module.
+function createSourceWheelProfile(){
+ const V=(x,y,z)=>new THREE.Vector3(x,y,z),segments=[];
+ for(const side of[-1,1])for(const[start,y,r,flat]of[[[1.38,.55,side*.17],.52,.011,2.4],[[2,.5,side*.13],.52,.011,2.4],[[1.38,.32,side*.2],.22,.011,2.4],[[1.62,.56,side*.15],.24,.009,1]]){
+  const pivot=root.APEX_TEAM_CARS.mclaren.wheels[side>0?0:1],radialScale=pivot.radius/.373;
+  const oldEnd=[1.71,y,side*.6],newEnd=[pivot.position[0],pivot.position[1]+(y-.373)*radialScale,pivot.position[2]-side*(pivot.width/2+.014)];
+  segments.push({side,start,oldEnd,newEnd,radius:r,flat,radialScale,axialOffsetM:pivot.width/2+.014});
+ }
+ function generate(aligned){const p=[],n=[],uv=[];for(const segment of segments){const a=new THREE.Vector3(...segment.start),b=new THREE.Vector3(...(aligned?segment.newEnd:segment.oldEnd)),g=new THREE.CylinderGeometry(segment.radius,segment.radius,a.distanceTo(b),10);g.scale(1,1,segment.flat);g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(V(0,1,0),b.clone().sub(a).normalize()));const centre=a.clone().add(b).multiplyScalar(.5);g.translate(centre.x,centre.y,centre.z);const data=g.toNonIndexed();data.applyMatrix4(new THREE.Matrix4());const P=data.attributes.position.array,N=data.attributes.normal.array;for(let i=0;i<P.length;i+=3){p.push(P[i],P[i+1],P[i+2]);n.push(N[i],N[i+1],N[i+2]);const axis=Math.abs(N[i])>Math.abs(N[i+1])&&Math.abs(N[i])>Math.abs(N[i+2])?0:Math.abs(N[i+1])>Math.abs(N[i+2])?1:2;uv.push(P[i+(axis===0?2:0)]*4,P[i+(axis===1?2:1)]*4)}data.dispose();g.dispose()}return{position:new Float32Array(p),normal:new Float32Array(n),uv:new Float32Array(uv)}}
+ const old=generate(false),next=generate(true),candidates=[];
+ for(const mesh of rig.children.filter(o=>o.isMesh&&!o.userData.cockpitColorRoles)){const check={mesh,errors:{},exact:{}};let valid=true;for(const name of['position','normal','uv']){const actual=mesh.geometry.attributes[name]?.array,expected=old[name];if(!actual||actual.length<expected.length){valid=false;break}const tail=actual.subarray(actual.length-expected.length);let max=0,exact=true;for(let i=0;i<expected.length;i++){max=Math.max(max,Math.abs(tail[i]-expected[i]));if(!Object.is(tail[i],expected[i]))exact=false}check.errors[name]=max;check.exact[name]=exact;if(max>3e-7)valid=false}if(valid)candidates.push(check)}
+ if(candidates.length!==1)throw Error('Expected one actual baked8-strut attribute match; found '+candidates.length);
+ const{mesh,errors,exact}=candidates[0],original=mesh.geometry,aligned=original.clone(),prefix={};
+ for(const name of['position','normal','uv']){const before=original.attributes[name].array,after=aligned.attributes[name].array,cut=before.length-next[name].length;after.set(next[name],cut);let unchanged=true;for(let i=0;i<cut;i++)if(!Object.is(before[i],after[i]))unchanged=false;if(!unchanged)throw Error('Unrelated geometry changed');aligned.attributes[name].needsUpdate=true;prefix[name]={values:cut,unchanged:true}}
+ aligned.computeBoundingBox();aligned.computeBoundingSphere();
+ const report={status:'Isolated inferred8-blade alignment; no production or physical attachment acceptance',segments,reconstructedOldAttributeMaxErrors:errors,reconstructedOldAttributeExactValues:exact,affectedTriangles:old.position.length/9,unchangedPrefix:prefix,materialUnchanged:true,colorAttributeUnchanged:original.attributes.color.array.every((v,i)=>Object.is(v,aligned.attributes.color.array[i])),vertexCount:original.attributes.position.count,recipe:'Keep all8 body anchors fixed. Map endpoint X to preserved front pivot; scale endpoint vertical offset from old.373m axle height by source radius/.373; axial offset becomes source width/2+14mm. This preserves an inferred old proxy inboard clearance, not an actual measured upright/rim joint. No upright/brake geometry is invented.'};
+ function createBlades() {
+   const geometry = new THREE.BufferGeometry();
+   geometry.setAttribute('color', new THREE.BufferAttribute(original.attributes.color.array.slice(-old.position.length), 3));
+   const blades = new THREE.Mesh(geometry, mesh.material);
+   blades.name = 'MCL40_cockpit_suspension';
+   let previous;
+   function showAligned(enabled) {
+     if (enabled === previous) return;
+     const samples = enabled ? next : old;
+     for (const [name, values] of Object.entries(samples)) {
+       const attribute = geometry.attributes[name];
+       if (attribute) { attribute.array.set(values); attribute.needsUpdate = true; }
+       else geometry.setAttribute(name, new THREE.BufferAttribute(values.slice(), name === 'uv' ? 2 : 3));
+     }
+     geometry.computeBoundingSphere();
+     blades.userData.aligned = previous = enabled;
+   }
+   showAligned(false);
+   return { mesh: blades, showAligned, dispose() { blades.removeFromParent(); geometry.dispose(); } };
+ }
+ const control={report,createBlades,set(enabled){mesh.geometry=enabled?aligned:original;return enabled},dispose(){mesh.geometry=original;aligned.dispose()}};
+ return control;
+}
+
+  function applyPaintSupportRuntime(model,entry,animations=[]){
+  const fail=message=>{throw Error('Paint supports: '+message);};
+  const meshes=[];model.traverse(o=>{if(o.isMesh){o.userData.paintSupport=false;meshes.push(o);}});
+  if(!entry||!Object.hasOwn(entry,'paintSupports'))return [];
+  const p=entry.paintSupports;
+  if(!p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).sort().join(',')!=='modelSha256,nodes,policy,schema')fail('exact declaration keys required');
+  if(p.schema!==1||p.policy!=='paint-support-ghost-v1')fail('schema/policy');
+  if(!/^[a-f0-9]{64}$/.test(p.modelSha256)||p.modelSha256!==entry.sha256||p.modelSha256!==model.userData.modelSha)fail('final model SHA-256 differs');
+  if(!Array.isArray(p.nodes)||!p.nodes.length||p.nodes.length>8||p.nodes.some(n=>typeof n!=='string'||!n.length||n.length>160||n.trim()!==n)||new Set(p.nodes).size!==p.nodes.length)fail('1..8 unique node names required');
+  const bodyGeometry=new Set(meshes.filter(o=>o.name==='body').map(o=>o.geometry)),selected=[];
+  for(const name of p.nodes){
+    const matches=meshes.filter(o=>o.name===name);if(matches.length!==1)fail('mesh must resolve uniquely: '+name);
+    const mesh=matches[0];
+    if(name==='body'||name===entry.root||bodyGeometry.has(mesh.geometry)||mesh.userData.carBody!==true||mesh.isSkinnedMesh||mesh.children.length||mesh.morphTargetInfluences?.length||Object.values(mesh.geometry.morphAttributes||{}).some(a=>a.length)||mesh.geometry.attributes.skinIndex||mesh.geometry.attributes.skinWeight)fail('static carBody mesh leaf required: '+name);
+    const lineage=[];for(let o=mesh;o;o=o.parent){lineage.push(o);if(o.userData.wheel!==undefined||o.isSkinnedMesh)fail('wheel/skinned ancestry: '+name);}
+    for(const clip of animations)for(const track of clip.tracks||[])if(lineage.some(o=>(o.name&&track.name.startsWith(o.name+'.'))||track.name.startsWith(o.uuid+'.')))fail('animated support/ancestor: '+name);
+    const materials=Array.isArray(mesh.material)?mesh.material:[mesh.material];
+    if(!materials.length||materials.some(m=>!m?.map||(!m.transparent&&!(m.alphaTest>0))))fail('textured MASK/BLEND material required: '+name);
+    selected.push(mesh);
+  }
+  // Preflight all leaves before authorizing any; clone(true) then deep-copies flags.
+  for(const mesh of selected)mesh.userData.paintSupport=true;
+  return selected.map(o=>o.name).sort();
+}
+  // These asset revisions have independently fitted inboard flaps on lateral hinges.
+  const astonFrontAeroSha = '215ac486615d5ec74e159366d80dc9fe07e905c84e5383bb230b04c7e725381c';
+  const astonRearAeroSha = '5cc40d28c35d6eb769ededa2517c906579c8fade94ea106a491a5d9a92d22393';
+  const astonFinishExteriorSha = '4fc8010a07059374ab3e62aa7181e186975959fb992e61b4007697757853c44d';
+  const astonFinishCockpitSha = '6bc733879236e7b03b41afac059a162dca73ca38e60c88c3c8f7c5170f888070';
+  const astonNoseExteriorSha = '5b22b30988f9c42c5584c912a05f543e4e3d3f54c4e9552973ebeff62a68bc6a';
+  const astonNoseCockpitSha = 'e7ad9ef97ed3e4058525b3d48f0289af998049d27d8e4073ce5fa7088a987c5b';
+  const cadillacFrontWingExteriorSha = '9cee774f28d04e36155b2d13078f0ca2d217d3ec77d0ca9e49cfb5a05cc664b2';
+  const cadillacFrontWingCockpitSha = '45be10e8f4a895addd69155d1ee3cb403bba57c287fb1f2c6d6f9d5bfa1129cd';
+  const cadillacNoseExteriorSha = '5f79787fddb9ed0110699456c403aa269a2057972eb96d1422639877559ff33b';
+  const cadillacNoseCockpitSha = '412e2a16c308e8d07f628fab183f4fa6c895a91053d423103f3cad92b18aa45e';
+  const audiRearAeroSha = '7453feab681bfc2d97be118e75ef1a27c688c6cf716726fb798ce45b6a97b317';
+  const reviewedRearFlaps = {
+    aston: { hashes: [astonFrontAeroSha, '336bdbfb38ea68def86e729f471f4220d5e2be497b3746684a196cf9349bfb11'], node: 'aston_wing_upper_flap' },
+    cadillac: { hashes: ['23f20bc59e7d1afa6ba7e1553815d63ee44bb99c9e04eb3df5b4f97d277a1441', cadillacFrontWingExteriorSha, cadillacNoseExteriorSha, ...CADILLAC_ROAD_WHEEL_REVISIONS], node: 'cadillac_mac26_rear_flap' },
+    ferrari: { hashes: [FERRARI_REAR_AERO_SHA,FERRARI_REAR_AERO_POV_SHA,FERRARI_FLANKS_SHA,FERRARI_FLANKS_POV_SHA,
+      FERRARI_COVER_SHA,FERRARI_COVER_POV_SHA], node: 'ferrari_sf26_rear_flaps' },
+    audi: { hashes: [audiRearAeroSha, ...AUDI_ROAD_WHEEL_REVISIONS], node: 'audi_r26_melbourne_rear_flaps' },
+  };
+  const reviewedFrontWings = [
+    {
+      hashes: ['b401b89837085a2f639396148b0ba50446ffce72399980cd374197d5cc8f14e9', '067655bbb5b8465f7966185d5713c511b3875c5c77bb53d4fd5f3a0dc583f832'],
+      flaps: ['williams_fw48_melbourne_front_flap_left', 'williams_fw48_melbourne_front_flap_right'],
+    },
+    {
+      hashes: ['928322bd2524569f7c487d6c3636ce084c3ecc08ebd225ec5c8198cca9942cc8', '3dc5d8cbf35747a88e5080dc2e064f782d7a46e11ef394d8a594d0b3710e0af4'],
+      flaps: ['mercedes_w17_front_flap_left', 'mercedes_w17_front_flap_right'],
+    },
+    {
+      hashes: ['ff504d9be166ea6c8d63777fe6f5bf96c0ea20b27fb62615274084e1179eb668', '88a16112fab6484ab23cd33d82871820fd537b7d8b7cd2ed2121d12adb86052b'],
+      flaps: ['haas_vf26_front_flap_middle_left', 'haas_vf26_front_flap_middle_right', 'haas_vf26_front_flap_upper_left', 'haas_vf26_front_flap_upper_right'],
+    },
+    {
+      hashes: ['9b637d5ebb22bfd2a0969d4000dd8923902aa739665f8bb24113c8ce1069aa41', '32b8f73c81765d8761abc2ddd0d8cf5ae8889fd37590f832c25bfd65eab50cba'],
+      flaps: ['redbull_rb22_front_flap_middle_left', 'redbull_rb22_front_flap_middle_right', 'redbull_rb22_front_flap_upper_left', 'redbull_rb22_front_flap_upper_right'],
+    },
+    {
+      hashes: [FERRARI_ROAD_WHEELS_SHA, 'f832a5de13cc2e96d0c2d782ac1030de2b9ca9a5f3ff1d5d9e1d8ce16427cd13',
+        FERRARI_REAR_AERO_SHA,FERRARI_REAR_AERO_POV_SHA,FERRARI_FLANKS_SHA,FERRARI_FLANKS_POV_SHA,
+        FERRARI_COVER_SHA,FERRARI_COVER_POV_SHA],
+      flaps: ['ferrari_sf26_front_flap_middle_left', 'ferrari_sf26_front_flap_middle_right', 'ferrari_sf26_front_flap_upper_left', 'ferrari_sf26_front_flap_upper_right'],
+    },
+    {
+      hashes: [MCLAREN_FRONT_AERO_SHA, 'c4593d61fd203cef830cf123a568f0c78d227ef0af480bd7f3ae665c46aae9b3'],
+      flaps: ['mclaren_mcl40_front_flap_middle_left', 'mclaren_mcl40_front_flap_middle_right', 'mclaren_mcl40_front_flap_upper_left', 'mclaren_mcl40_front_flap_upper_right'],
+    },
+    {
+      hashes: [astonFrontAeroSha, astonRearAeroSha, '95c056f92197ee8431741ab285285fc6d258a914a154e4506d967bfb03d062fc', astonFinishExteriorSha, astonFinishCockpitSha, astonNoseExteriorSha, astonNoseCockpitSha, ASTON_ROAD_WHEELS_SHA],
+      flaps: ['aston_amr26_front_flap_left', 'aston_amr26_front_flap_right'],
+    },
+    {
+      hashes: [cadillacFrontWingExteriorSha, cadillacFrontWingCockpitSha, cadillacNoseExteriorSha, cadillacNoseCockpitSha,
+        CADILLAC_MELBOURNE_FLANKS_COCKPIT_SHA, CADILLAC_MELBOURNE_COCKPIT_FINISH_SHA, CADILLAC_BAHRAIN_WHEEL_FINISH_SHA,
+        ...CADILLAC_ROAD_WHEEL_REVISIONS],
+      flaps: ['cadillac_mac26_front_flap_middle_left', 'cadillac_mac26_front_flap_middle_right', 'cadillac_mac26_front_flap_upper_left', 'cadillac_mac26_front_flap_upper_right'],
+    },
+    {
+      hashes: ['c212932e73eb0d010c9641e365d0c5cdf2d4e6fa47c0ae6d46dea15501e98f94', '63b0a5dece642670e8acf4a3e5643614dd3f5ce9cb0769d0de1b9f9006b6f13a',
+        'fb155527e34b049a6445d143152100bc3454606ce4f16f442102c6a6637a5e08', '13504d4bde4c3d9f3a1589a539a227ff7720c5deba3b4d69e3eb8e4393449290',
+        audiRearAeroSha, AUDI_MELBOURNE_FLANKS_COCKPIT_SHA, AUDI_MELBOURNE_COCKPIT_FINISH_SHA, AUDI_MELBOURNE_COAMING_SHA,
+        ...AUDI_ROAD_WHEEL_REVISIONS],
+      flaps: ['audi_r26_front_flap_left', 'audi_r26_front_flap_right'],
+    },
+  ];
+  const straightFlapAngle = Math.PI / 18;
+  const flapTravelTime = 0.25;
+  function rearFlapOf(model, team=model?.userData.modelTeam, sha=model?.userData.modelSha) {
+    if (team === 'aston' && [astonRearAeroSha, astonFinishExteriorSha, astonNoseExteriorSha, ASTON_ROAD_WHEELS_SHA].includes(sha))
+      return model.getObjectByName('aston_amr26_melbourne_rear_flaps');
+    const flap = reviewedRearFlaps[team];
+    return flap?.hashes.includes(sha) ? model.getObjectByName(flap.node) : null;
+  }
+  function aeroFlapAngle(angle, s, dt) {
+    if (state.phase === 'paused') return angle;
+    if (state.phase === 'menu' || state.phase === 'lights') return 0;
+    const target = s.drsOpen ? straightFlapAngle : 0;
+    const step = straightFlapAngle * dt / flapTravelTime;
+    return angle + clamp(target - angle, -step, step);
+  }
+  function poseRearFlap(flap, s, dt) {
+    if (flap) flap.rotation.z = aeroFlapAngle(flap.rotation.z, s, dt);
+  }
+  function frontFlapsOf(model, sha) {
+    const fit = reviewedFrontWings.find(spec => spec.hashes.includes(sha));
+    if (!fit) return null;
+    const parts = fit.flaps.map(name => {
+      const leaf = model.getObjectByName(name);
+      const axis = leaf && new THREE.Vector3(...(leaf.userData.frontAeroAxis || []));
+      if (!leaf?.isMesh || Math.abs(axis.lengthSq() - 1) > 1e-6) throw Error('Front flap does not match the fitted asset: ' + name);
+      return {leaf, axis};
+    });
+    return {parts, angle: 0};
+  }
+  function poseFrontFlaps(fit, s, dt) {
+    if (!fit) return;
+    fit.angle = aeroFlapAngle(fit.angle, s, dt);
+    for (const {leaf,axis} of fit.parts) leaf.quaternion.setFromAxisAngle(axis, fit.angle);
+  }
+  const reviewedRearLamps = [
+    {hashes:[astonFinishExteriorSha, astonNoseExteriorSha, ASTON_ROAD_WHEELS_SHA], prefix:'aston_amr26_rear_lamp_'},
+    {hashes:[audiRearAeroSha, ...AUDI_ROAD_WHEEL_REVISIONS], prefix:'audi_r26_melbourne_rear_lamp_'},
+  ];
+  function rearRainLampMaterialOf(model) {
+    const lamps = reviewedRearLamps.find(fit=>fit.hashes.includes(model.userData.modelSha));
+    if (!lamps) return null;
+    const lenses = ['left','right','centre'].map(side=>model.getObjectByName(lamps.prefix+side));
+    if (lenses.some(mesh=>!mesh?.isMesh || mesh.material !== lenses[0].material))
+      throw Error('Rear lights do not match the fitted asset: '+lamps.prefix);
+    const material = lenses[0].material.clone();
+    material.emissive.setHex(0xff170e);
+    material.emissiveIntensity = 0;
+    for (const lens of lenses) lens.material = material;
+    return material;
+  }
+  function poseRearRainLights(holder, sim) {
+    if (holder?.rearRainLampMaterial) holder.rearRainLampMaterial.emissiveIntensity = sim.setup.wet ? 2.5 : 0;
+  }
   function cloneCar(model) {
     const instance = model.clone(true);
     instance.traverse(o => { if (o.userData.glow) o.material = o.material.clone(); });
+    cloneWheelMaterials(instance);
     return instance;
   }
   function releaseCar(holder) {
-    if (holder.model) { holder.model.removeFromParent(); holder.model.traverse(o => { if (o.userData.glow) o.material.dispose(); }); holder.model = null; }
+    if (holder.model) { disposeWheelMaterials(holder.model); holder.model.removeFromParent(); holder.model.traverse(o => { if (o.userData.glow) o.material.dispose(); }); holder.model = null; }
+    holder.rearFlap = null; holder.frontFlaps = null;
+    holder.rearRainLampMaterial?.dispose(); holder.rearRainLampMaterial = null;
     holder.lease.release();
   }
   function paintCar(id) {
@@ -1895,7 +2761,9 @@ function create(canvas, opts = {}) {
     const holder = { team: teamId, lease: acquireCar(teamId), model: null }; playerCar = holder;
     holder.lease.promise.then(model => {
       if (disposed || playerCar !== holder) return;
-      holder.model = cloneCar(model); car.add(holder.model); wheels = wheelsOf(car); carReady = true; car.userData.modelTeam = holder.team;
+      holder.model = cloneCar(model); holder.rearFlap = rearFlapOf(holder.model);
+      holder.rearRainLampMaterial = rearRainLampMaterialOf(holder.model);
+      holder.frontFlaps = frontFlapsOf(holder.model, model.userData.modelSha); car.add(holder.model); wheels = wheelsOf(car); carReady = true; car.userData.modelTeam = holder.team;
     }).catch(error => {
       if (disposed || playerCar !== holder) return;
       releaseCar(holder); playerCar = null; carError = teamDef(holder.team)[1] + ' car could not load. Reload or choose another team.'; console.error('Apex GP car load:', holder.team, error);
@@ -1912,10 +2780,13 @@ function create(canvas, opts = {}) {
   // exterior instances and the ghost share their team's geometry.
   const EYE = [0.72, 0.92];
   const rig = new THREE.Group(), wheelSpin = new THREE.Group(), arms = [], frontTyres = []; rig.name = 'shared-cockpit'; rig.visible = false; scene.add(rig);
+  const driverGeometries = new Set();
   const dashCv = document.createElement('canvas'); dashCv.width = 384; dashCv.height = 256;
   const dashTex = new THREE.CanvasTexture(dashCv); dashTex.encoding = THREE.sRGBEncoding; dashTex.anisotropy = 4;
-  const mirrorRT = new THREE.WebGLRenderTarget(640, 128), mirrorCam = new THREE.PerspectiveCamera(16, 5, 0.5, 2500);
-  let bodyMeshes = null, mirrorTick = 0, dashT = 0, armAngle = NaN;
+  const mirrorRT = new THREE.WebGLRenderTarget(640, 128), mirrorCam = new THREE.PerspectiveCamera(14, 2.5, 0.3, 2500);
+  const sharedMirrors = [], mirrorLook = new THREE.Vector3();
+  const mirrorYaw = Math.PI / 15; // outward aim of the fitted virtual cameras
+  let bodyMeshes = null, mirrorTick = 0, mirrorAge = Infinity, cockpitWasVisible = false, dashT = 0, armAngle = NaN;
   const fabricTex = canvasTex(256,256,(c,w,h) => {
     c.fillStyle='#a4a4a4'; c.fillRect(0,0,w,h);
     for (let y=0;y<h;y+=4) for (let x=0;x<w;x+=4) { c.fillStyle=(x/4+y/4)%2?'#b9b9b9':'#929292'; c.fillRect(x,y,3,1); c.fillRect(x+1,y+1,1,3); }
@@ -1965,15 +2836,20 @@ function create(canvas, opts = {}) {
     const gloss = new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.26, metalness:0.08, clearcoat:1, clearcoatRoughness:0.18, envMapIntensity: 0.55 });
     const carbonMat = new THREE.MeshStandardMaterial({ vertexColors:true, map:carbonTex, bumpMap:carbonTex, bumpScale:0.00018, roughness:0.43, envMapIntensity:0.45 });
     const G = bucket(), M = bucket(), W = bucket(), C = bucket(), H = bucket(), T = bucket(), R = bucket();
+    const paintRoles = { nose: [], stripe: [], rim: [], mirrors: [] };
+    const paintPart = (role, ...args) => {
+      const start = G.c.length / 3; put(G, ...args);
+      paintRoles[role].push({ start, count: G.c.length / 3 - start });
+    };
 
     // painted bodywork: the chassis top sweeping down to the nose with its stripe, the padded cockpit rim, the mirror pods
     const nose = [[0.29, 0], [0.285, 0.25], [0.26, 0.6], [0.21, 1.0], [0.15, 1.45], [0.09, 1.8], [0.04, 1.93], [0.001, 1.96]];
     const noseAt = V(0.5, -0.36, 0), noseRot = [0, 0, -0.05], flatY = [1, 0.55, 1];
-    const ng = lathe(nose, 36); ng.rotateZ(-Math.PI / 2); put(G, ng, NAVY, noseAt, noseRot, flatY);
-    const sg = lathe(nose.map(p => [p[0] * 1.006 + 0.001, p[1]]), 4, Math.PI * 1.5 - 0.12, 0.24); sg.rotateZ(-Math.PI / 2); put(G, sg, ORANGE, noseAt, noseRot, flatY);
+    const ng = lathe(nose, 36); ng.rotateZ(-Math.PI / 2); paintPart('nose', ng, NAVY, noseAt, noseRot, flatY);
+    const sg = lathe(nose.map(p => [p[0] * 1.006 + 0.001, p[1]]), 4, Math.PI * 1.5 - 0.12, 0.24); sg.rotateZ(-Math.PI / 2); paintPart('stripe', sg, ORANGE, noseAt, noseRot, flatY);
     for (const s of [-1, 1]) {
-      put(G, tubeG([V(-0.55, -0.1, s * 0.33), V(-0.2, -0.15, s * 0.34), V(0.25, -0.2, s * 0.3), V(0.52, -0.2, s * 0.2), V(0.6, -0.21, 0)], 0.06), NAVY);
-      put(G, sphere(), NAVY, V(0.632, -0.07, s * 0.64), [0, s * 0.12, 0], [0.03, 0.05, 0.115]);
+      paintPart('rim', tubeG([V(-0.55, -0.1, s * 0.33), V(-0.2, -0.15, s * 0.34), V(0.25, -0.2, s * 0.3), V(0.52, -0.2, s * 0.2), V(0.6, -0.21, 0)], 0.06), NAVY);
+      paintPart('mirrors', sphere(), NAVY, V(0.632, -0.07, s * 0.64), [0, s * 0.12, 0], [0.03, 0.05, 0.115]);
       put(M, strutG(V(0.6, -0.19, s * 0.33), V(0.63, -0.1, s * 0.6), 0.011, 1.8), CARBON);
     }
     // carbon: the well under the wheel, the dash cowl, halo hoop and centre pillar, steering column
@@ -1988,13 +2864,28 @@ function create(canvas, opts = {}) {
       put(M, strutG(v3(1.38, 0.32, s * 0.2), hubP(0.22), 0.011, 2.4), CARBON); put(M, strutG(v3(1.62, 0.56, s * 0.15), hubP(0.24), 0.009), CARBON);
     }
     const paintMesh = bake(G, gloss, rig); bake(M, carbonMat, rig);
+    paintMesh.userData.cockpitColorRoles = paintRoles;
     { // remember which of the baked bodywork is body colour and which is accent, so a team's livery can repaint it
       const c = paintMesh.geometry.attributes.color, is = (i, hex) => Math.abs(c.getX(i) - (hex >> 16) / 255) + Math.abs(c.getY(i) - (hex >> 8 & 255) / 255) + Math.abs(c.getZ(i) - (hex & 255) / 255) < 0.004;
       const body = [], acc = []; for (let i = 0; i < c.count; i++) { if (is(i, NAVY)) body.push(i); else if (is(i, ORANGE)) acc.push(i); }
+      const mclarenDark = [...paintRoles.rim, ...paintRoles.mirrors].flatMap(({ start, count }) => Array.from({ length: count }, (_, i) => start + i));
       rigPaint = (team) => {
         // as dark as the baked colours are (see above): the model's navy and orange are the reference for how dark
-        const set = (list, hex, ref, k) => { const f = team[0] === 'apex' ? 0 : k, R = f ? (hex >> 16) / 255 * f : (ref >> 16) / 255, Gc = f ? (hex >> 8 & 255) / 255 * f : (ref >> 8 & 255) / 255, B = f ? (hex & 255) / 255 * f : (ref & 255) / 255; for (const i of list) c.setXYZ(i, R, Gc, B); };
-        set(body, team[2], NAVY, 0.3); set(acc, team[3], ORANGE, 0.7); c.needsUpdate = true;
+        const set = (list, hex, ref, k) => {
+          const value = new THREE.Color(team[0] === 'apex' ? ref : hex);
+          // Vertex colours are linear. The team's livery values above are sRGB; applying the brightness
+          // factor before conversion makes papaya orange render ochre under the game's lighting.
+          if (team[0] !== 'apex') value.convertSRGBToLinear().multiplyScalar(k);
+          for (const i of list) c.setXYZ(i, value.r, value.g, value.b);
+        };
+        set(body, team[2], NAVY, 0.3); set(acc, team[3], ORANGE, 0.7);
+        // Official MCL40 launch: dark inner surround/cases, papaya nose. Color roles only;
+        // this shared shape and its controls are provisional. Teal shoulder panels are not inferred.
+        if (team[0] === 'mclaren') set(mclarenDark, team[3], ORANGE, 0.7);
+        c.needsUpdate = true;
+        const style = COCKPIT_STYLES[team[0]];
+        suitMat.color.setHex(style[0]).convertSRGBToLinear();
+        rig.userData.team = team[0]; rig.userData.fidelity = 'Shared provisional cockpit; team palette only';
       };
       rigPaint(teamDef(teamId));
     }
@@ -2010,12 +2901,14 @@ function create(canvas, opts = {}) {
     const tyre = new THREE.Group(); bake(T, matte, tyre); bake(R, ringMat, tyre);
     for (const s of [-1, 1]) { const st = tyre.clone(); st.position.set(1.71, 0.373, s * 0.8); rig.add(st); frontTyres.push(st); } // clones share the geometry
 
-    // mirrors: both faces show halves of one rear-view render (see poseCockpit)
+    // Each mirror uses its own tile in the rear-view target (see renderCockpitMirrors).
     const mirrorMat = new THREE.MeshBasicMaterial({ map: mirrorRT.texture });
     for (const s of [-1, 1]) {
       const g = new THREE.PlaneGeometry(0.19, 0.072); g.rotateY(-Math.PI / 2);
       const uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setX(i, (s < 0 ? 1 : 0.5) - 0.5 * uv.getX(i)); // mirrored, outer edge shows furthest out
-      const face = new THREE.Mesh(g, mirrorMat); face.position.copy(V(0.6, -0.07, s * 0.64)); face.rotation.y = s * 0.12; rig.add(face);
+      const face = new THREE.Mesh(g, mirrorMat); face.position.copy(V(0.6, -0.07, s * 0.64)); face.rotation.y = s * 0.12;
+      face.name = s < 0 ? 'shared-mirror-left' : 'shared-mirror-right';
+      g.computeBoundingBox(); rig.add(face); sharedMirrors.push(face);
     }
 
     // steering wheel: raked hub, bevelled carbon plate, rubber grips, paddles, raised buttons and rotaries, and the screen (a canvas texture)
@@ -2027,10 +2920,23 @@ function create(canvas, opts = {}) {
     const pg = new THREE.ExtrudeGeometry(plate, { depth: 0.02, bevelEnabled: true, bevelThickness: 0.004, bevelSize: 0.004, bevelSegments: 3, curveSegments: 8 }); pg.rotateY(Math.PI / 2);
     put(C, pg, 0x0a0a0c);
     const btn = () => { const g = new THREE.CylinderGeometry(0.0085, 0.0095, 0.008, 14); g.rotateZ(Math.PI / 2); return g; };
-    [[0.034, -1, 0x8a0f0a], [0.006, -1, 0x0f6b2c], [-0.022, -1, 0x8a6d00], [0.034, 1, 0x0f3a8a], [0.006, 1, 0x9a4a06], [-0.022, 1, 0x77797d]].forEach(([y, s, c]) => put(W, btn(), c, v3(-0.008, y, s * 0.079)));
+    [[0.034, -1, 0x8a0f0a], [0.006, -1, 0x0f6b2c], [-0.022, -1, 0x8a6d00], [0.034, 1, 0x0f3a8a], [0.006, 1, 0x9a4a06], [-0.022, 1, 0x77797d]].forEach(([y, s, c]) => {
+      // Raised guards reduce accidental button presses. Approximate layout; not a replica of any driver's wheel.
+      const guard = new THREE.TorusGeometry(0.0105, 0.0018, 5, 16); guard.rotateY(Math.PI / 2);
+      put(C, guard, 0x161719, v3(-0.009, y, s * 0.079));
+      put(W, btn(), c, v3(-0.008, y, s * 0.079));
+    });
     for (const z of [-0.042, 0, 0.042]) {
       const g = new THREE.CylinderGeometry(0.0105, 0.013, 0.013, 16); g.rotateZ(Math.PI / 2); put(W, g, KNOB, v3(-0.0105, -0.044, z));
       put(W, new THREE.BoxGeometry(0.002, 0.009, 0.0025), 0x9a9da2, v3(-0.0175, -0.039, z));
+      for (let i=0;i<12;i++) {
+        const angle=i/12*TAU;
+        put(C,new THREE.BoxGeometry(.002,.003,.001),0x6b6d72,v3(-.017,-.044+Math.cos(angle)*.015,z+Math.sin(angle)*.015),[angle,0,0]);
+      }
+    }
+    for (const y of [-.045,.045]) for (const z of [-.059,.059]) {
+      const screw = new THREE.CylinderGeometry(.0024,.0024,.0015,6); screw.rotateZ(Math.PI/2);
+      put(C,screw,0x55585d,v3(-.022,y,z));
     }
     for (const s of [-1, 1]) {
       put(W, tubeG([v3(0.01, 0.058, s * 0.08), v3(0.01, 0.072, s * 0.122), v3(0.01, 0.04, s * 0.152), v3(0.01, -0.04, s * 0.152), v3(0.01, -0.084, s * 0.125), v3(0.01, -0.076, s * 0.066)], 0.018, 28), RUBBER);
@@ -2061,36 +2967,95 @@ function create(canvas, opts = {}) {
       new THREE.GLTFLoader().parse(bytes.buffer,'',gltf=> {
         if (disposed) { gltf.scene.traverse(o=> { if (o.geometry) o.geometry.dispose(); if (o.material) { if (o.material.map) o.material.map.dispose(); o.material.dispose(); } }); return; }
         const tint=new THREE.Color(), neutral={value:1};
-        handPaint=team=> { const ferrari=team[0]==='ferrari'; neutral.value=ferrari?0:1; tint.setRGB(...(ferrari?[0.9,0.075,0.045]:[0.04,0.05,0.06])); suitMat.color.setHex(ferrari?0x961b13:0x101823); };
+        let sourceGeometry=null,neutralGeometry=null;
+        gltf.scene.traverse(o=>{if(o.isMesh){sourceGeometry=o.geometry;driverGeometries.add(o.geometry);}});
+        handPaint=team=> {
+          const ferrari=team[0]==='ferrari', style=COCKPIT_STYLES[team[0]];
+          neutral.value=ferrari?0:1; tint.setHex(style[1]).convertSRGBToLinear(); suitMat.color.setHex(style[0]).convertSRGBToLinear();
+          // The shared hand is derived from Ferrari. Other teams use neutral cloth instead of recoloured Ferrari artwork.
+          gltf.scene.userData.gloveArtwork=ferrari?'Ferrari reference texture':'Neutral unbranded textile';
+          for (const side of ['left','right']) {
+            const hand=wheelSpin.getObjectByName('driver-hand-'+side);
+            if (hand) {
+              hand.userData.gloveArtwork=gltf.scene.userData.gloveArtwork;
+              hand.userData.gloveGeometry=ferrari?'Original Ferrari grip':neutralGeometry?'Neutral dorsal badge correction':'Procedural loading grip';
+              hand.visible=ferrari||!!neutralGeometry;
+              hand.traverse(o=>{if(o.isMesh)o.geometry=!ferrari&&neutralGeometry?neutralGeometry:sourceGeometry;});
+            }
+          }
+          // A missing neutral derivative retains the procedural grip rather than wrong-team raised badges.
+          fallbackHands.visible=!ferrari&&!neutralGeometry;
+        };
         handPaint(teamDef(teamId));
         gltf.scene.traverse(o=> { if (o.isMesh) {
           const m=o.material; m.roughness=0.94; m.metalness=0; m.envMapIntensity=0.18; m.bumpMap=fabricTex; m.bumpScale=0.0003;
           m.onBeforeCompile=shader=> {
             shader.uniforms.driverGloveTint={value:tint};
             shader.uniforms.driverGloveNeutral=neutral;
-            shader.fragmentShader='uniform vec3 driverGloveTint;\nuniform float driverGloveNeutral;\n'+shader.fragmentShader.replace('#include <map_fragment>','#include <map_fragment>\nfloat gloveHi=max(diffuseColor.r,max(diffuseColor.g,diffuseColor.b));\nfloat gloveLo=min(diffuseColor.r,min(diffuseColor.g,diffuseColor.b));\nfloat gloveMask=max(smoothstep(0.035,0.18,diffuseColor.r-max(diffuseColor.g,diffuseColor.b)),driverGloveNeutral*smoothstep(0.035,0.16,gloveHi-gloveLo));\ndiffuseColor.rgb=mix(diffuseColor.rgb,driverGloveTint*gloveHi,gloveMask);');
+            shader.uniforms.driverGloveFabric={value:fabricTex};
+            shader.fragmentShader='uniform vec3 driverGloveTint;\nuniform float driverGloveNeutral;\nuniform sampler2D driverGloveFabric;\n'+shader.fragmentShader.replace('#include <map_fragment>','#include <map_fragment>\nvec3 gloveCloth=driverGloveTint*(0.7+0.3*texture2D(driverGloveFabric,vUv*8.0).r);\ndiffuseColor.rgb=mix(diffuseColor.rgb,gloveCloth,driverGloveNeutral);');
           };
           o.castShadow=false; o.receiveShadow=false;
         } });
         for (const [i,s] of [-1,1].entries()) {
           const hand=gltf.scene.clone(true); hand.name=s<0?'driver-hand-left':'driver-hand-right'; hand.position.set(-0.015,-0.110,s*0.210); hand.scale.z=-s; wheelSpin.add(hand);
+          hand.userData.gloveArtwork=gltf.scene.userData.gloveArtwork;
           arms[i].hand.position.set(-0.065,-0.175,s*0.226); // sleeve ends inside the open glove cuff
           arms[i].tip.position.set(-0.015,-0.110,s*0.210);
         }
         armAngle=NaN;
-        fallbackHands.visible=false;
+        handPaint(teamDef(teamId));
+        if (root.NEUTRAL_DRIVER_HAND_GLB) {
+          const neutralBytes=Uint8Array.from(atob(root.NEUTRAL_DRIVER_HAND_GLB),c=>c.charCodeAt(0));
+          new THREE.GLTFLoader().parse(neutralBytes.buffer,'',asset=>{
+            if(disposed){disposeCarTemplate(asset.scene);return;}
+            const meshes=[];asset.scene.traverse(o=>{if(o.isMesh)meshes.push(o);});
+            if(meshes.length!==1||meshes[0].geometry.attributes.position.count!==sourceGeometry.attributes.position.count){
+              disposeCarTemplate(asset.scene);console.warn('Neutral glove geometry differs; retaining procedural grip');return;
+            }
+            neutralGeometry=meshes[0].geometry;driverGeometries.add(neutralGeometry);
+            // The geometry borrows the existing glove material and source UVs; its export has no colour atlas.
+            for(const mesh of meshes)mesh.material.dispose();
+            handPaint(teamDef(teamId));
+          },error=>console.warn('Neutral glove unavailable; retaining procedural grip',error));
+        } else console.warn('Neutral glove asset missing; retaining procedural grip for other teams');
       },error=>console.warn('Driver glove unavailable; retaining loading hands',error));
     }
     const fg = new THREE.PlaneGeometry(0.118, 0.079); fg.rotateY(-Math.PI / 2);
     const face = new THREE.Mesh(fg, new THREE.MeshBasicMaterial({ map: dashTex, toneMapped: false })); face.position.set(-0.0052, 0.013, 0); wheelSpin.add(face);
+    // One transparent label sheet, kept on the rigid wheel frame so the text follows steering exactly.
+    const labelCv=document.createElement('canvas'); labelCv.width=1024; labelCv.height=768;
+    const labels=labelCv.getContext('2d'); labels.textAlign='center'; labels.textBaseline='middle';
+    labels.font='600 30px Arial'; labels.fillStyle='#bcc0c5';
+    const label=(text,y,z)=>labels.fillText(text,(z/.22+.5)*1024,(.5-(y+.006)/.16)*768);
+    for(const [text,y,z] of [['RAD',.051,-.079],['PIT',.023,-.079],['N',-.005,-.079],['AERO',.051,.079],['OT',.023,.079],['OK',-.005,.079],['BB',-.061,-.042],['DIFF',-.061,0],['MODE',-.061,.042]])label(text,y,z);
+    const labelTex=new THREE.CanvasTexture(labelCv); labelTex.encoding=THREE.sRGBEncoding; labelTex.anisotropy=4;
+    const labelGeo=new THREE.PlaneGeometry(.22,.16); labelGeo.rotateY(-Math.PI/2);
+    const labelFace=new THREE.Mesh(labelGeo,new THREE.MeshBasicMaterial({map:labelTex,transparent:true,depthWrite:false,toneMapped:false}));
+    labelFace.name='shared-wheel-control-labels'; labelFace.position.set(-.0145,-.006,0); wheelSpin.add(labelFace);
     rig.traverse(o => { o.castShadow = false; o.receiveShadow = false; });
   }
+  const sharedHub = wheelSpin.parent, stockHub = sharedHub.position.clone();
+  const sharedShell = rig.children.filter(part => part !== sharedHub && !arms.some(a => a.arm === part));
+  const sharedWheel = wheelSpin.children.filter(part => part.isMesh && part.name !== 'legacy-hands');
+  const driverOffset = new THREE.Vector3();
+  let lastFit = null;
+
   function releaseTeamPov() {
     const holder = teamPov; teamPov = null;
     if (!holder) return;
+    if (holder.fitted && lastFit === holder) {
+      lastFit = null; sharedHub.position.copy(stockHub); armAngle = NaN;
+    }
     holder.controller.abort();
     if (holder.group) holder.group.removeFromParent();
-    if (holder.mixer) { holder.mixer.stopAllActions(); holder.mixer.uncacheRoot(holder.driver); }
+    holder.articulation?.dispose();
+    holder.blades?.dispose();
+    if (holder.borrowedCarbon) {
+      holder.borrowedCarbon.map = null;
+      holder.borrowedCarbon.bumpMap = null;
+    }
+    if (holder.mixer) { holder.mixer.stopAllAction(); holder.mixer.uncacheRoot(holder.driver); }
     // These surfaces borrow the shared dashboard and mirror targets; their textures belong to the game.
     for (const face of holder.surfaces) { face.removeFromParent(); face.geometry.dispose(); face.material.dispose(); }
     for (const model of holder.assets) disposeCarTemplate(model);
@@ -2115,14 +3080,85 @@ function create(canvas, opts = {}) {
       holder.assets.push(gltf.scene); resolve(gltf);
     }, reject));
   }
+  function bindFittedCockpit(holder, gltf) {
+    const { profile } = holder, group = gltf.scene, optics = new Map();
+    const definition = ARTICULATED_COCKPITS[holder.team];
+    const articulated = profile.presentation === definition?.presentation ? definition : null;
+    let renderPrimitives = 0, triangles = 0;
+    group.traverse(o => {
+      if (!o.isMesh) return;
+      renderPrimitives++; triangles += o.geometry.index.count / 3;
+      const role = o.userData.liveSurface;
+      if (role && optics.has(role)) throw Error('Duplicate live cockpit surface');
+      if (role) optics.set(role, o);
+    });
+    const hub = group.getObjectByName(articulated ? articulated.prefix + '_steering_hub' : 'W17_steering_hub');
+    const spin = group.getObjectByName(articulated ? articulated.prefix + '_steering_wheel' : 'W17_DEDICATED_WHEEL_STUDY');
+    const spinScale = new THREE.Vector3(...(profile.wheelScale ?? [1, 1, 1]));
+    if (spin?.parent !== hub || !spin || !hub || spin.scale.distanceTo(spinScale) > 1e-8 || hub.position.distanceTo(new THREE.Vector3(...profile.wheelHub)) > 1e-8 || Math.abs(hub.rotation.z - profile.rakeZ) > 1e-8 ||
+        gltf.animations.length || renderPrimitives !== profile.part.renderPrimitives || triangles !== profile.part.triangles) throw Error('Fitted cockpit does not match its profile');
+    const shiftLamps = spin.children.filter(mesh => Number.isInteger(mesh.userData.shiftLamp))
+      .sort((a,b) => a.userData.shiftLamp - b.userData.shiftLamp);
+    if (shiftLamps.length !== (profile.shiftLampCount ?? 0) ||
+        shiftLamps.some((mesh,i) => !mesh.isMesh || !mesh.material.emissive || mesh.userData.shiftLamp !== i)) {
+      throw Error('Fitted cockpit shift lights do not match its profile');
+    }
+    if (shiftLamps.length) {
+      for (const lamp of shiftLamps) lamp.material = lamp.material.clone();
+      holder.shiftLamps = shiftLamps;
+    }
+    const createSurface = (role, name, texture, side) => {
+      const source = optics.get(role);
+      if (!source || !source.geometry.attributes.uv) throw Error('Missing fitted cockpit surface ' + role);
+      const geometry = source.geometry.clone(); geometry.computeBoundingBox();
+      const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ map: texture, toneMapped: false, side }));
+      mesh.name = name; mesh.position.copy(source.position); mesh.quaternion.copy(source.quaternion); mesh.scale.copy(source.scale);
+      source.visible = false; source.parent.add(mesh); holder.surfaces.push(mesh);
+      return mesh;
+    };
+    holder.mirrors = ['left', 'right'].map(side => createSurface('rear-' + side, 'team-mirror-' + side, mirrorRT.texture, THREE.DoubleSide));
+    if (articulated) {
+      const wheelFace = spin.getObjectByName('face_carbon_recessed') ??
+        spin.getObjectByName(articulated.prefix + '_face_carbon_recessed');
+      if (!wheelFace?.isMesh) throw Error('Missing articulated cockpit carbon plate');
+      group.traverse(o => { if (o.isMesh && o.parent !== spin) o.receiveShadow = true; });
+      const carbon = sharedWheel.find(mesh => mesh.material?.bumpMap)?.material;
+      if (carbon && !wheelFace.material.map) {
+        holder.borrowedCarbon = wheelFace.material;
+        wheelFace.material.map = carbon.map;
+        wheelFace.material.bumpMap = carbon.bumpMap;
+        wheelFace.material.bumpScale = .00014;
+      }
+      if (holder.team === 'mclaren' && profile.forwardContext !== 'mcl40-source-front-v1') {
+        if (!sourceWheelProfile) sourceWheelProfile = createSourceWheelProfile();
+        holder.blades = sourceWheelProfile.createBlades();
+        group.add(holder.blades.mesh);
+      }
+      holder.articulation = mcl40Motion.createDriver(THREE, group, spin, dashTex, suitMat, articulated.shades, profile.risingElbowDegrees, articulated.sleeve);
+    }
+    createSurface('driver-display', 'team-driver-lcd', holder.articulation?.dashboard ?? dashTex, THREE.FrontSide);
+    group.name = 'team-pov-' + holder.team; group.visible = false;
+    group.userData.carSha = profile.part.sha256;
+    group.userData.driverFit = articulated?.driver ?? 'Shared neutral gloves and sleeves';
+    holder.frontFlaps = frontFlapsOf(group,profile.part.sha256);
+    holder.group = group; holder.spin = spin;
+    holder.offset = new THREE.Vector3(...profile.rigDelta);
+    holder.sharedHub = hub.position.clone().sub(holder.offset);
+    scene.add(group); holder.ready = true; povReady = true; mirrorAge = Infinity;
+  }
+
   function selectTeamPov(id) {
-    releaseTeamPov(); povReady = true; povError = '';
-    const profile = root.APEX_TEAM_CARS && root.APEX_TEAM_CARS[id] && root.APEX_TEAM_CARS[id].pov;
+    releaseTeamPov(); povReady = true; povError = ''; mirrorAge = Infinity;
+    const entry = root.APEX_TEAM_CARS?.[id];
+    const fitted = entry?.fittedCockpit?.exteriorSha256 === entry?.sha256 && !!entry?.fittedCockpit;
+    const profile = fitted ? entry.fittedCockpit : entry?.pov;
     if (!profile) return;
-    povReady = false;
-    const holder = { team: id, profile, controller: new AbortController(), assets: [], surfaces: [], ready: false, angle: NaN };
+    povReady = fitted;
+    const holder = { team: id, profile, fitted, controller: new AbortController(), assets: [], surfaces: [], ready: false, angle: NaN };
     teamPov = holder;
-    Promise.all([loadPovPart(profile.car, holder), loadPovPart(profile.driver, holder)]).then(([cockpit, driver]) => {
+    const loading = fitted ? loadPovPart(profile.part, holder).then(gltf => {
+      if (!disposed && teamPov === holder) bindFittedCockpit(holder, gltf);
+    }) : Promise.all([loadPovPart(profile.car, holder), loadPovPart(profile.driver, holder)]).then(([cockpit, driver]) => {
       if (disposed || teamPov !== holder) return;
       const count = model => { let total = 0; model.traverse(o => { if (o.isMesh) total += o.geometry.index.count / 3; }); return total; };
       if (count(cockpit.scene) !== profile.car.triangles || count(driver.scene) !== profile.driver.triangles) throw Error('Cockpit triangle count differs');
@@ -2134,6 +3170,8 @@ function create(canvas, opts = {}) {
       if (roadWheels.some(node => !node)) throw Error('Cockpit wheel assemblies missing');
       // The exterior already owns these identical road-wheel assemblies; keep one rendered set.
       for (const node of roadWheels) { node.visible = false; node.userData.povRoadWheel = true; }
+      holder.frontFlaps = frontFlapsOf(cockpit.scene, profile.car.sha256);
+      holder.rearFlap = rearFlapOf(cockpit.scene, id, profile.car.sha256);
       holder.driver = driver.scene;
       holder.mixer = new THREE.AnimationMixer(driver.scene);
       holder.action = holder.mixer.clipAction(driver.animations[0]);
@@ -2141,9 +3179,10 @@ function create(canvas, opts = {}) {
       holder.mixer.setTime(97 / 24); driver.scene.updateMatrixWorld(true);
       const lcd = livePovSurface(profile.surfaces.lcd, dashTex, 'team-driver-lcd');
       lcd.geometry.applyMatrix4(wheel.matrixWorld.clone().invert()); wheel.add(lcd); holder.surfaces.push(lcd);
-      profile.surfaces.mirrors.forEach((data, i) => {
+      holder.mirrors = profile.surfaces.mirrors.map((data, i) => {
         const face = livePovSurface(data, mirrorRT.texture, 'team-mirror-' + (i ? 'right' : 'left'));
-        cockpit.scene.add(face); holder.surfaces.push(face);
+        face.geometry.computeBoundingBox();
+        cockpit.scene.add(face); holder.surfaces.push(face); return face;
       });
       const group = new THREE.Group(), hub = new THREE.Group();
       group.name = 'team-pov-' + id; hub.name = 'team-driver-hub';
@@ -2151,10 +3190,17 @@ function create(canvas, opts = {}) {
       group.add(cockpit.scene, hub); hub.add(driver.scene); group.visible = false;
       group.userData.driverSha = profile.driver.sha256; group.userData.carSha = profile.car.sha256;
       group.traverse(o => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; if (o.isSkinnedMesh) o.frustumCulled = false; } });
-      holder.group = group; scene.add(group); holder.ready = true; povReady = true;
-    }).catch(error => {
+      holder.group = group; scene.add(group); holder.ready = true; povReady = true; mirrorAge = Infinity;
+    });
+    loading.catch(error => {
       if (disposed || teamPov !== holder) return;
-      releaseTeamPov(); povReady = false;
+      releaseTeamPov();
+      if (fitted) {
+        povReady = true;
+        console.warn('Apex GP fitted cockpit unavailable, using shared cockpit:', id, error);
+        return;
+      }
+      povReady = false;
       povError = teamDef(id)[1] + ' cockpit could not load. Reload or choose another team.';
       console.error('Apex GP cockpit load:', id, error);
     });
@@ -2166,6 +3212,14 @@ function create(canvas, opts = {}) {
     const g = dashCv.getContext('2d'), W = dashCv.width, H = dashCv.height, s = sim;
     g.fillStyle = '#050506'; g.fillRect(0, 0, W, H);
     const frac = clamp((s.rpm - 6500) / (CAR.limiter - 700 - 6500), 0, 1), lit = Math.round(frac * 15), flash = frac >= 1;
+    const lamps = teamPov?.shiftLamps;
+    if (lamps) for (const [i, lamp] of lamps.entries()) {
+      const active = i < Math.round(frac * lamps.length);
+      const zone = i / lamps.length;
+      const color = flash || zone >= 2/3 ? 0x4a7dff : zone < 1/3 ? 0x2bd96b : 0xff3b30;
+      lamp.material.emissive.setHex(active ? color : 0).convertSRGBToLinear();
+      lamp.material.emissiveIntensity = active ? 1.25 : 0;
+    }
     for (let i = 0; i < 15; i++) { g.fillStyle = flash ? '#4a7dff' : i < lit ? (i < 5 ? '#2bd96b' : i < 10 ? '#ff3b30' : '#4a7dff') : '#1d2026'; g.beginPath(); g.arc(24 + i * 24, 18, 8, 0, TAU); g.fill(); }
     g.fillStyle = '#000'; g.fillRect(4, 38, W - 8, H - 42); g.strokeStyle = '#30343c'; g.lineWidth = 3; g.strokeRect(4, 38, W - 8, H - 42);
     g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#fff';
@@ -2179,35 +3233,126 @@ function create(canvas, opts = {}) {
     g.fillText(d === null ? '-.---' : (d > 0 ? '+' : '') + d.toFixed(2), 314, 102);
     const drs = s.drsOpen || s.inDrsZone();
     g.fillStyle = s.drsOpen ? '#2bd96b' : drs ? '#f5c400' : '#22252b'; g.fillRect(272, 128, 84, 28);
-    g.fillStyle = drs ? '#000' : '#6b7380'; g.font = '700 17px Arial, sans-serif'; g.fillText('DRS', 314, 143);
+    g.fillStyle = drs ? '#000' : '#6b7380'; g.font = '700 17px Arial, sans-serif'; g.fillText('AERO', 314, 143);
     for (const [on, t, x] of [[s.tcActive, 'TC', 44], [s.absActive, 'ABS', 96]]) { g.fillStyle = on ? '#f5c400' : '#3a3f48'; g.fillText(t, x, 184); }
     g.fillStyle = '#8b93a0'; g.font = '600 15px Arial, sans-serif'; g.fillText('ERS ' + Math.round(clamp(s.ers / CAR.ersCap, 0, 1) * 100) + '%', 314, 184);
     g.fillStyle = '#22252b'; g.fillRect(22, 212, 340, 18); g.fillStyle = '#f5c400'; g.fillRect(22, 212, 340 * clamp(s.ers / CAR.ersCap, 0, 1), 18);
     dashTex.needsUpdate = true;
   }
+  function renderCockpitMirrors(pov) {
+    const faces = pov ? pov.mirrors : sharedMirrors;
+    const tile = mirrorRT.width / 2, height = mirrorRT.height;
+    const wasVisible = car.visible, rigWasVisible = rig.visible, povWasVisible = pov?.group.visible;
+    const updateShadows = renderer.shadowMap.autoUpdate, previousTarget = renderer.getRenderTarget();
+    car.visible = false; rig.visible = false; renderer.shadowMap.autoUpdate = false;
+    if (pov) pov.group.visible = false;
+    mirrorRT.scissorTest = true;
+    try {
+      for (const [i, face] of faces.entries()) {
+        face.updateWorldMatrix(true, false);
+        face.geometry.boundingBox.getCenter(mirrorCam.position).applyMatrix4(face.matrixWorld);
+        mirrorCam.up.set(0, 1, 0).applyQuaternion(car.quaternion);
+        mirrorLook.set(-Math.cos(mirrorYaw), -0.035, (i ? 1 : -1) * Math.sin(mirrorYaw));
+        mirrorLook.applyQuaternion(car.quaternion).add(mirrorCam.position);
+        mirrorCam.lookAt(mirrorLook);
+        // Existing face UVs put the left mirror in the high-U tile.
+        mirrorRT.viewport.set(i ? 0 : tile, 0, tile, height);
+        mirrorRT.scissor.copy(mirrorRT.viewport);
+        renderer.setRenderTarget(mirrorRT); renderer.render(scene, mirrorCam);
+      }
+    } finally {
+      mirrorRT.viewport.set(0, 0, mirrorRT.width, height);
+      mirrorRT.scissor.copy(mirrorRT.viewport); mirrorRT.scissorTest = false;
+      renderer.setRenderTarget(previousTarget); renderer.shadowMap.autoUpdate = updateShadows;
+      car.visible = wasVisible; rig.visible = rigWasVisible;
+      if (pov) pov.group.visible = povWasVisible;
+    }
+  }
+
   // Called every frame just before rendering. Returns true when the body must be hidden for the main pass.
-  function poseCockpit(dtF) {
+  const w17Axis = new THREE.Vector3(), w17Center = new THREE.Vector3(), w17Direction = new THREE.Vector3(), w17Cross = new THREE.Vector3(),
+    w17Offset = new THREE.Vector3(), w17Point = new THREE.Vector3(), w17Turn = new THREE.Quaternion(), w17Section = new THREE.Quaternion();
+  function smoothW17(t) { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); }
+  function w17SleeveParameters(angle, rule) {
+    const { early, late, ramp, window } = rule, magnitude = Math.abs(angle);
+    const k = smoothW17((magnitude - ramp[0]) / (ramp[1] - ramp[0]));
+    if (!k) return null;
+    const phase = clamp((magnitude - window[0]) / (window[1] - window[0]), 0, 1), blend = smoothW17(phase);
+    const mix = (a, b) => a.map((n, i) => (1 - blend) * n + blend * b[i]);
+    const bend = mix(early.bend, late.bends[0]), roll = mix(early.roll, late.roll), gate = mix(early.gate, late.gate);
+    if (rule.midBend) {
+      const weight = 16 * phase * phase * (1 - phase) * (1 - phase);
+      for (let i = 0; i < 3; i++) bend[i] += rule.midBend[i] * weight;
+    }
+    const sign = angle < 0 ? -1 : 1;
+    return (sign < 0 ? [1, 0] : [0, 1]).map(i => ({gate, roll: roll[i] * k * sign * Math.PI / 180,
+      offset: bend.map(n => (i ? -n : n) * k), window: late.bendWindow, fraction: late.fraction}));
+  }
+  function poseW17SleeveRing(position, j, route) {
+    const t = j / 24, u = 1 - t, [start, on, off, end] = route.gate;
+    if (t <= start || t >= end) return;
+    const a = (t - start) / (on - start), b = (t - off) / (end - off);
+    const p = smoothW17(a), q = smoothW17(b);
+    const dp = a > 0 && a < 1 ? 6 * a * (1 - a) / (on - start) : 0;
+    const dq = b > 0 && b < 1 ? 6 * b * (1 - b) / (end - off) : 0;
+    const alpha = p * (1 - q), dAlpha = dp * (1 - q) - p * dq;
+    const hump = 16 * t * t * u * u, dHump = 32 * t * u * (1 - 2 * t);
+    const theta = route.roll * alpha * hump, dTheta = route.roll * (dAlpha * hump + alpha * dHump);
+    w17Axis.copy(armEnd).normalize();
+    w17Center.copy(armCenter).applyAxisAngle(w17Axis, theta);
+    w17Direction.copy(armC1).multiplyScalar(3 * u * u - 6 * u * t).addScaledVector(armC2, 6 * u * t - 3 * t * t)
+      .addScaledVector(armEnd, 3 * t * t).applyAxisAngle(w17Axis, theta).addScaledVector(w17Cross.crossVectors(w17Axis, w17Center), dTheta);
+    const s = (t - route.window[0]) / (route.window[1] - route.window[0]);
+    if (s > 0 && s < 1) {
+      const v = 1 - s;
+      w17Offset.fromArray(route.offset);
+      w17Center.addScaledVector(w17Offset, 16 * s * s * v * v);
+      w17Direction.addScaledVector(w17Offset, 32 * s * v * (1 - 2 * s) / (route.window[1] - route.window[0]));
+    }
+    w17Turn.setFromUnitVectors(armDir, w17Direction.normalize());
+    w17Section.identity().slerp(w17Turn, route.fraction);
+    for (let k = 0; k <= 24; k++) {
+      const vertex = j * 25 + k;
+      w17Point.fromBufferAttribute(position, vertex).sub(armCenter).applyQuaternion(w17Section).add(w17Center);
+      position.setXYZ(vertex, w17Point.x, w17Point.y, w17Point.z);
+    }
+  }
+
+  function poseCockpit(dtF, sourceWheelCockpit) {
     const pov = teamPov && teamPov.ready ? teamPov : null;
     // Body meshes are separate from wheel assemblies in both the original and per-team hierarchies.
     if (!bodyMeshes && carReady) { bodyMeshes = []; car.traverse(o => { if (o.isMesh && o.userData.carBody) bodyMeshes.push({ o, wasVisible: true }); }); }
+    const fit = pov?.fitted ? pov : null;
     rig.position.copy(car.position); rig.rotation.copy(car.rotation);
+    if (fit) rig.position.add(driverOffset.copy(fit.offset).applyQuaternion(car.quaternion));
+    if (fit !== lastFit) {
+      sharedHub.position.copy(fit ? fit.sharedHub : stockHub);
+      armAngle = NaN; lastFit = fit;
+    }
     wheelSpin.rotation.x = clamp((sim.roadAngle || 0) / CAR.maxLock, -1, 1) * Math.PI; // 360° total travel, ±180° at full lock
     if (pov) {
       pov.group.position.copy(car.position); pov.group.quaternion.copy(car.quaternion);
       if (pov.angle !== wheelSpin.rotation.x) {
         pov.angle = wheelSpin.rotation.x;
-        const frame = pov.angle >= 0 ? 97 + pov.angle / Math.PI * 48 : 193 - pov.angle / Math.PI * 48;
-        pov.action.reset().play(); pov.mixer.setTime(frame / 24);
-        pov.group.userData.steeringFrame = frame;
+        if (fit) {
+          fit.spin.rotation.x = pov.angle;
+          fit.articulation?.updatePose(pov.angle);
+        }
+        else {
+          const frame = pov.angle >= 0 ? 97 + pov.angle / Math.PI * 48 : 193 - pov.angle / Math.PI * 48;
+          pov.action.reset().play(); pov.mixer.setTime(frame / 24);
+          pov.group.userData.steeringFrame = frame;
+        }
       }
     }
     for (const t of frontTyres) t.rotation.y = -(sim.roadAngle || 0);
     ringMat.color.setHex(RING[sim.setup.compound] || RING.soft);
     rig.updateMatrixWorld(true);
     // shortcut: curved sleeves follow fixed shoulders; use a full driver rig for elbow motion and hand-over-hand steering.
-    if (!pov && armAngle!==wheelSpin.rotation.x) {
+    if ((!pov || (fit && !fit.articulation)) && armAngle!==wheelSpin.rotation.x) {
       armAngle=wheelSpin.rotation.x;
-      for (const a of arms) {
+      const route = fit?.profile.sleeveRule ? w17SleeveParameters(armAngle * 180 / Math.PI, fit.profile.sleeveRule) : null;
+      for (const [i, a] of arms.entries()) {
         a.hand.getWorldPosition(hVec); armEnd.copy(a.arm.worldToLocal(hVec));
         a.tip.getWorldPosition(hVec); a.arm.worldToLocal(hVec).sub(armEnd).normalize();
         armC1.copy(armEnd).multiplyScalar(.4); armC2.copy(armEnd).addScaledVector(hVec,-.10);
@@ -2223,21 +3368,21 @@ function create(canvas, opts = {}) {
             hVec.copy(armCenter).addScaledVector(armSide,Math.cos(angle)*r).addScaledVector(armUp,Math.sin(angle)*r*.86);
             position.setXYZ(j*25+k,hVec.x,hVec.y,hVec.z);
           }
+          if (route) poseW17SleeveRing(position, j, route[i]);
         }
         position.needsUpdate=true; a.arm.geometry.computeVertexNormals(); a.arm.geometry.computeBoundingSphere();
       }
     }
     if ((dashT += dtF) > 0.08) { dashT = 0; drawDash(); }
-    // mirrors: one wide look backwards from mirror height, every third frame, without the player's own car or a second shadow pass
-    if (state.quality > 0 && mirrorTick++ % 3 === 0) {
-      const c = Math.cos(sim.psi), s = Math.sin(sim.psi);
-      const eye = pov ? pov.profile.eye : EYE;
-      mirrorCam.position.set(sim.x + c * eye[0], eye[1] - 0.07, sim.z + s * eye[0]); mirrorCam.lookAt(sim.x - c * 60, 0.6, sim.z - s * 60);
-      car.visible = false; rig.visible = false; const au = renderer.shadowMap.autoUpdate; renderer.shadowMap.autoUpdate = false;
-      if (pov) pov.group.visible = false;
-      renderer.setRenderTarget(mirrorRT); renderer.render(scene, mirrorCam); renderer.setRenderTarget(null);
-      renderer.shadowMap.autoUpdate = au; car.visible = true; rig.visible = !pov;
-      if (pov) pov.group.visible = true;
+    fit?.articulation?.refreshDisplay();
+    fit?.blades?.showAligned(sourceWheelCockpit);
+    // Mirrors keep their first usable image even on low quality. Low refreshes at 1 Hz and half resolution;
+    // medium/high retain every-third-frame updates without the player's car or a second shadow pass.
+    mirrorAge += dtF;
+    const mirrorWidth = state.quality > 0 ? 640 : 320;
+    if (mirrorRT.width !== mirrorWidth) { mirrorRT.setSize(mirrorWidth, mirrorWidth / 5); mirrorAge = Infinity; }
+    if (mirrorAge === Infinity || (state.quality > 0 ? mirrorTick++ % 3 === 0 : mirrorAge >= 1)) {
+      mirrorAge = 0; renderCockpitMirrors(pov);
     }
     return true;
   }
@@ -2256,7 +3401,9 @@ function create(canvas, opts = {}) {
       const holder = { group, car: c, wheels: [], sk: new Float32Array(12), lease: acquireCar(c.team), model: null, loaded: false, error: '' }; opp.push(holder);
       holder.lease.promise.then(model => {
         if (disposed || race !== owner || !opp.includes(holder)) return;
-        holder.model = cloneCar(model); group.add(holder.model); holder.wheels = wheelsOf(group); holder.loaded = true;
+        holder.model = cloneCar(model); holder.rearFlap = rearFlapOf(holder.model);
+        holder.rearRainLampMaterial = rearRainLampMaterialOf(holder.model);
+        holder.frontFlaps = frontFlapsOf(holder.model, model.userData.modelSha); group.add(holder.model); holder.wheels = wheelsOf(group); holder.loaded = true;
       }).catch(error => {
         if (disposed || race !== owner || !opp.includes(holder)) return;
         releaseCar(holder); holder.error = teamDef(c.team)[1] + ' opponent could not load. Return to the menu and try again.'; console.error('Apex GP opponent load:', c.team, error);
@@ -2291,8 +3438,14 @@ function create(canvas, opts = {}) {
   }
   function makeGhost() {
     ghostLease = acquireCar(teamId); ghost = new THREE.Group(); ghost.name = 'ghost-car'; ghost.userData.modelTeam = teamId;
-    ghost.add(playerCar.model.clone(true)); ghost.visible = false;
-    ghost.traverse(o => { if (o.isMesh) { o.material = ghostMat; o.castShadow = o.receiveShadow = false; if (o.userData.glow) o.visible = false; } });
+    const model = playerCar.model.clone(true);
+    const flap = rearFlapOf(model);
+    if (flap) flap.rotation.z = 0; // best-lap records do not include AERO state
+    const front = frontFlapsOf(model,model.userData.modelSha);
+    if (front) for (const {leaf} of front.parts) leaf.quaternion.identity();
+    ghost.add(model); ghost.visible = false;
+    // Qualified paint-only supports must not become filled mapless ghost faces.
+    ghost.traverse(o => { if (o.isMesh) { o.material = ghostMat; o.castShadow = o.receiveShadow = false; if (o.userData.glow || o.userData.paintSupport === true) o.visible = false; } });
     ghostWheels = wheelsOf(ghost); scene.add(ghost);
   }
   const STORE = 'apexgp.best.v1' + (track.id === 'kestrel' ? '' : '.' + track.id); // one saved best lap per circuit
@@ -2422,9 +3575,13 @@ function create(canvas, opts = {}) {
   function resize() {
     const w = canvas.clientWidth || 1, h = canvas.clientHeight || 1, pr = prFor(state.quality);
     if (Math.abs(pr - renderer.getPixelRatio()) > 0.02) renderer.setPixelRatio(pr);
-    if (canvas.width !== Math.round(w * renderer.getPixelRatio()) || canvas.height !== Math.round(h * renderer.getPixelRatio())) {
+    if (canvas.width !== Math.floor(w * renderer.getPixelRatio()) || canvas.height !== Math.floor(h * renderer.getPixelRatio())) {
       renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
-      if (composer) { composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(w, h); }
+    }
+    // setPixelRatio can resize the canvas before this call. Keep post-processing
+    // in sync independently, including quality and device-pixel-ratio changes.
+    if (composer && (composer.renderTarget1.width !== w * renderer.getPixelRatio() || composer.renderTarget1.height !== h * renderer.getPixelRatio())) {
+      composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(w, h);
     }
   }
   // Bloom (vendor/postfx.js, optional): the scene is tone-mapped into a multisampled half-float target, so only things
@@ -2538,11 +3695,21 @@ function create(canvas, opts = {}) {
 
     // car transforms
     const roll = poseCar(car, wheels, sim, dtF);
+    poseRearFlap(playerCar?.rearFlap, sim, dtF);
+    poseRearFlap(teamPov?.rearFlap, sim, dtF);
+    poseRearRainLights(playerCar, sim);
+    poseFrontFlaps(playerCar?.frontFlaps, sim, dtF);
+    poseFrontFlaps(teamPov?.frontFlaps, sim, dtF);
     if (race && carReady && !opp.length) buildOpponents();
     for (let k = 0; k < opp.length; k++) {
       const c = race && opp[k].car;
       opp[k].group.visible = !!(c && c.ai && opp[k].loaded);
-      if (opp[k].group.visible) poseCar(opp[k].group, opp[k].wheels, c.sim, dtF);
+      if (opp[k].group.visible) {
+        poseCar(opp[k].group, opp[k].wheels, c.sim, dtF);
+        poseRearFlap(opp[k].rearFlap, c.sim, dtF);
+        poseRearRainLights(opp[k], c.sim);
+        poseFrontFlaps(opp[k].frontFlaps, c.sim, dtF);
+      }
     }
     updateLine();
     if (carReady && !ghost) makeGhost();
@@ -2629,7 +3796,7 @@ function create(canvas, opts = {}) {
         camLook.copy(camPos).addScaledVector(f, 30 * Math.cos(headYaw)).addScaledVector(side, 30 * Math.sin(headYaw));
         camLook.y = eye[1] - (pov ? (eye[1] - pov.profile.look[1]) / (pov.profile.look[0] - eye[0]) * 30 : 1.5); fov = pov ? pov.profile.fov : 68;
       }
-      rig.visible = mode === 'COCKPIT' && !pov;
+      rig.visible = mode === 'COCKPIT' && (!pov || pov.fitted);
       if (pov) pov.group.visible = mode === 'COCKPIT';
 
       camera.position.copy(camPos);
@@ -2648,12 +3815,70 @@ function create(canvas, opts = {}) {
     // Only the woodland around the drivable corridor contributes to the current views and mirrors.
     for (const cell of woodlandChunks) for (const mesh of cell.meshes) mesh.visible=!mapGroup.visible && Math.hypot(cell.x-sim.x,cell.z-sim.z)<900;
     sunLight.position.set(sim.x, 0, sim.z).addScaledVector(sunDir, 200); sunLight.target.position.set(sim.x, 0, sim.z);
+    updateWheelCompound(playerCar && playerCar.model,sim.setup.compound);
+    for(const holder of opp)updateWheelCompound(holder.model,holder.car.sim.setup.compound);
+    const playerModel = playerCar?.model;
+    const sourceAudi = teamPov?.ready && teamPov.profile.forwardContext === 'r26-source-front-v1' &&
+      playerModel?.userData.modelTeam === 'audi' && playerModel.userData.modelSha === teamPov.profile.exteriorSha256;
+    const sourceAudiWheels = sourceAudi && AUDI_ROAD_WHEEL_REVISIONS.includes(playerModel.userData.modelSha);
+    const dry = sim.setup.compound !== 'wet';
+    const sourceMcLaren = dry && hasReviewedWheelPolicy(playerModel);
+    const sourceAston = teamPov?.ready && teamPov.profile.forwardContext === 'amr26-source-front-v1' &&
+      playerModel?.userData.modelTeam === 'aston' && playerModel.userData.modelSha === ASTON_ROAD_WHEELS_SHA &&
+      playerModel.userData.modelSha === teamPov.profile.exteriorSha256;
+    const sourceCadillac = teamPov?.ready && teamPov.profile.forwardContext === 'mac26-source-front-v1' &&
+      playerModel?.userData.modelTeam === 'cadillac' && CADILLAC_ROAD_WHEEL_REVISIONS.includes(playerModel.userData.modelSha) &&
+      playerModel.userData.modelSha === teamPov.profile.exteriorSha256;
+    const sourceWheelCockpit = sourceAston || sourceCadillac || sourceAudiWheels || (dry && (sourceAudi || sourceMcLaren));
+    for (const proxy of frontTyres) proxy.visible = !sourceWheelCockpit;
+    if (sourceMcLaren && !sourceWheelProfile) sourceWheelProfile = createSourceWheelProfile();
+    if (sourceWheelProfile) sourceWheelProfile.set(sourceMcLaren);
     const detailedPov = teamPov && teamPov.ready && teamPov.group.visible;
-    const hideBody = (rig.visible || detailedPov) && poseCockpit(dtF) && bodyMeshes;
-    // Only the player's body/front assemblies are hidden for the shared cockpit. Other cars retain their own meshes.
-    if (hideBody) { for (const b of bodyMeshes) { b.wasVisible = b.o.visible; b.o.visible = false; } if (!detailedPov) for (const wh of wheels) if (wh.w < 2) wh.steer.visible = false; }
-    if (composer && state.quality === 2) composer.render(); else renderer.render(scene, camera);
-    if (hideBody) { for (const b of bodyMeshes) b.o.visible = b.wasVisible; if (!detailedPov) for (const wh of wheels) wh.steer.visible = true; }
+    const cockpitVisible = rig.visible || !!detailedPov;
+    if (cockpitVisible && !cockpitWasVisible) mirrorAge = Infinity;
+    cockpitWasVisible = cockpitVisible;
+    const hideBody = cockpitVisible && poseCockpit(dtF, sourceWheelCockpit) && bodyMeshes;
+    const customDriver = detailedPov && teamPov.articulation;
+    const proxyFront = hideBody && !sourceWheelCockpit && (!detailedPov || customDriver);
+    const forwardContext = teamPov?.profile.forwardContext;
+    const alignedProxies = proxyFront && customDriver &&
+      (sourceAudi || forwardContext === 'mcl40-source-front-v1' || forwardContext === 'rb22-source-front-v1' ||
+       forwardContext === 'mac26-source-front-v1' || forwardContext === 'amr26-source-front-v1' || forwardContext === 'fw48-source-front-v1' ||
+       forwardContext === 'vf26-source-front-v1' || forwardContext === 'a526-source-front-v1' || forwardContext === 'vcarb03-source-front-v1');
+    const alignedFronts = alignedProxies ? frontTyres.map(proxy => ({
+      proxy, position: proxy.position.clone(), scale: proxy.scale.clone(),
+    })) : [];
+    for (const { proxy } of alignedFronts) {
+      const [first, second] = root.APEX_TEAM_CARS[teamPov.team].wheels;
+      const pivot = (proxy.position.z < 0) === (first.position[2] < 0) ? first : second;
+      proxy.position.fromArray(pivot.position);
+      proxy.scale.set(pivot.radius / .373, pivot.radius / .373, pivot.width / .38);
+    }
+    const hidden = [];
+    const hide = part => {
+      if (!part.visible) return;
+      part.visible = false;
+      hidden.push(part);
+    };
+    if (hideBody) for (const { o } of bodyMeshes) hide(o);
+    if (proxyFront) for (const wh of wheels) if (wh.w < 2) hide(wh.steer);
+    if (customDriver) {
+      for (const part of sharedShell) if (!frontTyres.includes(part)) hide(part);
+      hide(sharedHub);
+      for (const { arm } of arms) hide(arm);
+    } else if (detailedPov && teamPov.fitted) {
+      sharedShell.forEach(hide);
+      sharedWheel.forEach(hide);
+    }
+    try {
+      if (composer && state.quality === 2) composer.render(); else renderer.render(scene, camera);
+    } finally {
+      for (const part of hidden) part.visible = true;
+      for (const { proxy, position, scale } of alignedFronts) {
+        proxy.position.copy(position);
+        proxy.scale.copy(scale);
+      }
+    }
     if (gfxAuto && state.phase === 'run' && ++frameN && dtF > 1 / 40 && ++slowN > 110 && state.quality > 0) { setQuality(state.quality - 1); sim.flash('EFFECTS REDUCED FOR FRAME RATE', 2.5); frameN = slowN = 0; }
     if (frameN >= 180) frameN = slowN = 0; // 110 of 180 frames under 40 fps trips it
     // The listener moves with the camera, so rival doppler uses camera velocity from the pre-shake camPos.
@@ -2732,7 +3957,7 @@ function create(canvas, opts = {}) {
   paintCar(teamId);
   raf = requestAnimationFrame(frame);
   return {
-    track, sim, CAMS, state, renderer, scene, get race() { return race; },
+    track, sim, CAMS, state, renderer, scene, cockpit: { mirrorTarget: mirrorRT }, get race() { return race; },
     fx: { skid: () => laySkids(sim, mySk), spark: (dt) => sparkCar(sim, dt) }, // for posed screenshots (test/canvas-pose.js)
     key(code, down) {
       audio.resume();
@@ -2773,11 +3998,13 @@ function create(canvas, opts = {}) {
     mute(m) { audio.muted = m; },
     volume(v) { audio.volume = clamp(+v || 0, 0, 1); },
     destroy() { // frees the GPU side too: the UI destroys and re-creates the game to change circuit
-      disposed = true; releaseTeamPov(); clearOpponents(); clearGhost(); if (playerCar) { releaseCar(playerCar); playerCar = null; }
+      disposed = true; if(sourceWheelProfile)sourceWheelProfile.dispose(); releaseTeamPov(); clearOpponents(); clearGhost(); if (playerCar) { releaseCar(playerCar); playerCar = null; }
       glowMat.dispose(); ghostMat.dispose();
       if (woodlandRT) woodlandRT.dispose();
       cancelAnimationFrame(raf); if (opts.controls) opts.controls.silence();
-      scene.traverse(o => { if (o.geometry) o.geometry.dispose(); for (const m of [].concat(o.material || [])) { for (const k in m) if (m[k] && m[k].isTexture) m[k].dispose(); m.dispose(); } });
+      const visibleGeometry = new Set();
+      scene.traverse(o => { if (o.geometry) { visibleGeometry.add(o.geometry); o.geometry.dispose(); } for (const m of [].concat(o.material || [])) { for (const k in m) if (m[k] && m[k].isTexture) m[k].dispose(); m.dispose(); } });
+      for (const geometry of driverGeometries) if (!visibleGeometry.has(geometry)) geometry.dispose();
       mirrorRT.dispose(); dashTex.dispose();
       renderer.dispose(); if (audio.ac) audio.ac.close(); },
   };

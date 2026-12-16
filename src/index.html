@@ -172,6 +172,7 @@
       <div class="note" id="trackNote"></div>
       <div class="opts"><button class="opt" id="mapBtn" type="button"></button><button class="opt" id="clearBtn" type="button">Clear best lap<b>RESET</b></button></div>
       <div class="label">CAR SETUP</div>
+      <button class="opt" id="garageBtn" type="button">Choose your team car<b>OPEN GARAGE ›</b></button>
       <div class="opts" id="carOpts"></div>
       <label class="engine-sound" for="engineEra">Engine sound
         <select id="engineEra" aria-describedby="engineNote"></select>
@@ -193,7 +194,7 @@
         <span>Throttle / brake</span><span>↑ ↓ or W S</span>
         <span>Steer</span><span>← → or A D</span>
         <span>Shift up / down</span><span>E / Q</span>
-        <span>DRS (in zones)</span><span>X</span>
+        <span>Aero (in zones)</span><span>X</span>
         <span>ERS overtake</span><span>Space</span>
         <span>Change view</span><span>C</span>
         <span>Racing line · ghost</span><span>L · G</span>
@@ -202,7 +203,7 @@
         <span>Fullscreen</span><span>F</span>
       </div>
       <button type="button" class="opt" id="rigMenuBtn"><span>SIM RIG · WHEELS, PEDALS &amp; FFB</span><b id="rigState">NOT SET UP</b></button>
-      <div class="note" style="margin-top: 8px">Gamepad: left stick steer, RT/LT throttle/brake, RB/LB gears, Y view, X DRS, B overtake.</div>
+      <div class="note" style="margin-top: 8px">Gamepad: left stick steer, RT/LT throttle/brake, RB/LB gears, Y view, X aero, B overtake.</div>
     </div>
   </div>
 </div>
@@ -235,7 +236,7 @@
       <div>
         <div class="row num" style="font-size: 14px; color: var(--dim); letter-spacing: 0.1em"><span>ERS</span><span id="ersPct">100%</span></div>
         <div id="ersBar"><i></i></div>
-        <div class="chips"><span id="cDrs">DRS</span><span id="cTc">TC</span><span id="cAbs">ABS</span></div>
+        <div class="chips"><span id="cDrs">AERO</span><span id="cTc">TC</span><span id="cAbs">ABS</span></div>
       </div>
     </div>
   </div>
@@ -258,12 +259,14 @@
 <script src="vendor/Sky.js"></script>
 <script src="vendor/postfx.js"></script>
 <script src="vendor/car.js"></script>
-<script src="vendor/f1-cars.js"></script>
+<script src="vendor/f1-cars.js?v=team-garage-76"></script>
+<script src="vendor/car-showroom.js?v=team-garage-76"></script>
 <script src="vendor/monza-tree.js"></script>
 <script src="vendor/driver-hands.js"></script>
+<script src="vendor/neutral-driver-hands.js?v=team-garage-76"></script>
 <!-- bump this version on every script tag below whenever game.js, rig.js, webhid-ffb.js or overlay.js change: browsers keep the old files otherwise. -->
-<script src="game.js?v=ferrari-pov-2"></script>
-<script src="webhid-ffb.js?v=ferrari-pov-2"></script>
+<script src="game.js?v=team-garage-76"></script>
+<script src="webhid-ffb.js?v=team-garage-76"></script>
 <dialog class="rig-ask" id="rigAsk" aria-labelledby="rigAskTitle">
   <h2 id="rigAskTitle">Using a sim rig?</h2>
   <p>Set up a steering wheel and pedals, with optional force feedback. Takes about a minute.</p>
@@ -275,8 +278,8 @@
   <div class="rig-dlg-head"><h2 id="rigDlgTitle">SIM RIG</h2><button type="button" class="rig-x" id="rigClose" aria-label="Close sim rig setup">&#x2715;</button></div>
   <div id="rigControls" class="rig-body"></div>
 </dialog>
-<script src="rig.js?v=ferrari-pov-2"></script>
-<script src="overlay.js?v=ferrari-pov-2"></script>
+<script src="rig.js?v=team-garage-76"></script>
+<script src="overlay.js?v=team-garage-76"></script>
 <script>
 // Standalone page for the engine (GitHub Pages build). The Claude Design canvas in design/project is the richer UI:
 // it adds wing and brake-bias sliders and the lap telemetry screen.
@@ -306,6 +309,13 @@
   let asked = false; try { asked = !!localStorage.getItem(ASKED); } catch (e) { /* blocked: ask once per load */ }
   if (!asked && !rigReady() && !matchMedia('(max-width: 760px)').matches) { rigAsk.showModal(); try { localStorage.setItem(ASKED, '1'); } catch (e) { /* blocked */ } }
   let game = null, map = null, t = null;
+  const garage = window.ApexGarage && ApexGarage.create({ teams: A.TEAMS, onSelect(id) {
+    setup.team = id; setup.map = false;
+    if (game) { game.team(id); game.overview(false, 0.16); }
+    save(); menu();
+  } });
+  $('garageBtn').onclick = () => { if (garage) garage.open(setup.team); };
+  addEventListener('pagehide', (e) => { if (garage) { if (e.persisted) garage.close(); else garage.destroy(); } });
   for (const era of A.ENGINE_ERAS) $('engineEra').append(new Option(era.label, era.id));
   $('engineEra').onchange = () => { setup.engineEra = $('engineEra').value; save(); menu(); };
   const volumeVal = () => { $('volumeVal').textContent = Math.round(setup.volume * 100) + '%'; };
@@ -357,7 +367,7 @@
       const box = $(id); box.textContent = '';
       for (const [label, value, fn] of list) { const b = document.createElement('button'); b.type = 'button'; b.className = 'opt'; b.append(label, Object.assign(document.createElement('b'), { textContent: value })); b.onclick = fn; box.append(b); }
     }
-    $('trackNote').textContent = def.note + '. On the map: sectors in red, blue and yellow, DRS zones in green, white post at the start line.';
+    $('trackNote').textContent = def.note + '. On the map: sectors in red, blue and yellow, aero zones in green, white post at the start line.';
     $('modeLine').textContent = race ? 'RACE · ' + setup.laps + ' LAPS · 6 CARS' : 'TIME TRIAL';
   }
   // draggable HUD widgets: positions are stored as viewport fractions so they survive resizes. Entry: [fx, fy, scale = 1, hidden = false]; old [fx, fy] entries still load

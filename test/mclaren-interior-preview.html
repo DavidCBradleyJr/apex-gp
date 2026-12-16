@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MCL40 uninstalled cockpit fitting preview</title>
+<style>html,body{margin:0;height:100%;background:#10151c;color:#eef4fb;font:13px/1.45 system-ui}canvas{display:block;width:100vw;height:100vh}aside{position:fixed;top:12px;left:12px;max-width:360px;padding:14px;background:#10161feb;border:1px solid #637184;border-radius:8px}b{color:#ffb16b}p{margin:8px 0}button{margin:4px;padding:8px;background:#26394b;color:white;border:1px solid #718297;border-radius:4px}input{width:95%}pre{white-space:pre-wrap;font:11px/1.35 monospace;max-height:32vh;overflow:auto}footer{position:fixed;bottom:10px;left:12px;right:12px;padding:7px 11px;background:#10161fe8;color:#fff;border-left:4px solid #ff8000;pointer-events:none;font:12px/1.4 system-ui}a{color:#8bc7ff}</style>
+<canvas></canvas>
+<aside><b>UNINSTALLED MCL40 STRUCTURE FIT PREVIEW</b><p>The new authored shell is shown under actual Apex GP lighting. The shared wheel, neutral gloves and sleeves are <strong>generic fitting placeholders</strong>; their controls and anatomy are unaccepted.</p><p>Static mirror faces are hidden. No live mirrors, driver fit or clearance acceptance.</p><button data-angle="-180">−180°</button><button data-angle="0">Center</button><button data-angle="180">+180°</button><label>Wheel angle <output>0°</output><input type="range" min="-180" max="180" step="1" value="0"></label><p><a href="../assets/f1-2026/mclaren-interior/README.md">Pilot scope and limitations</a></p><pre id="status">Loading pinned shell and McLaren exterior…</pre></aside>
+<footer>UNINSTALLED FIT PREVIEW · MCL40 structure draft · Generic shared wheel / neutral hands / sleeves · Mirrors inactive · No contact or proportional acceptance</footer>
+<script src="../vendor/three.min.js"></script><script src="../vendor/GLTFLoader.js"></script>
+<script src="../vendor/Sky.js"></script><script src="../vendor/postfx.js"></script>
+<script src="../vendor/car.js"></script><script src="../vendor/f1-cars.js"></script>
+<script src="../vendor/monza-tree.js"></script><script src="../vendor/driver-hands.js"></script><script src="../vendor/neutral-driver-hands.js"></script><script src="../src/game.js"></script>
+<script>
+(async()=>{
+ const pins={shell:'97187dd0c194bbc4053d9be705a17323f29761e1d4b8cf01ea37b712ad8bc564',exterior:'cc360e4eabb18eb15a30ad115f70c190eb4c66dcc3a9c41484ccdebe4600ebb8'},status=document.querySelector('#status'),frame=()=>new Promise(requestAnimationFrame);
+ let telemetry,lastMainPass=null,mainPasses=0,ready=false;
+ const game=ApexGP.create(document.querySelector('canvas'),{track:'kestrel',team:'mclaren',quality:1,onTelemetry:value=>telemetry=value});
+ game.begin({});Object.assign(game.state,{phase:'paused',camMode:2,lineMode:0});
+ window.mclarenInteriorPreview={game,pins,status:'loading'};
+ const pinned=async(url,expected)=>{const response=await fetch(url);if(!response.ok)throw Error(url+' HTTP '+response.status);const buffer=await response.arrayBuffer(),hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buffer)),v=>v.toString(16).padStart(2,'0')).join('');if(hash!==expected)throw Error('Asset pin mismatch '+url);return buffer;};
+ try{
+  if(!window.NEUTRAL_DRIVER_HAND_GLB)throw Error('Neutral hand module unavailable');
+  if(APEX_TEAM_CARS.mclaren.sha256!==pins.exterior||APEX_TEAM_CARS.mclaren.pov)throw Error('Preview requires unchanged McLaren exterior with no installed POV');
+  const shellBytes=await pinned('../assets/f1-2026/mclaren-interior/cockpit-shell-pilot.glb',pins.shell);
+  await pinned(APEX_TEAM_CARS.mclaren.url,pins.exterior);
+  const shell=await new Promise((resolve,reject)=>new THREE.GLTFLoader().parse(shellBytes,'',g=>resolve(g.scene),reject));
+  const deadline=performance.now()+60000;
+  while(performance.now()<deadline){
+   if(telemetry&&telemetry.modelError)throw Error(telemetry.modelError);
+   const hand=game.scene.getObjectByName('driver-hand-left');
+   if(telemetry&&telemetry.ready&&telemetry.modelTeam==='mclaren'&&hand&&hand.userData.gloveGeometry==='Neutral dorsal badge correction')break;
+   await frame();
+  }
+  const car=game.scene.getObjectByName('player-car'),rig=game.scene.getObjectByName('shared-cockpit'),left=rig.getObjectByName('driver-hand-left'),right=rig.getObjectByName('driver-hand-right');
+  if(!telemetry||!telemetry.ready||!left||left.userData.gloveGeometry!=='Neutral dorsal badge correction'||right.userData.gloveGeometry!=='Neutral dorsal badge correction')throw Error('McLaren / neutral-hand load timeout');
+  const wheelSpin=left.parent,hub=wheelSpin.parent,sleeves=['left','right'].map(side=>rig.getObjectByName('driver-sleeve-'+side)),keep=new Set([hub,...sleeves]),hiddenShared=[];
+  hub.position.set(1.23,.64,0);hub.userData.previewRole='Generic hub reference; car-frame .55/.66 after rig delta';
+  // Only the existing moving assembly survives. Baked static G/M meshes, old tyres and old mirror faces are excluded.
+  for(const child of rig.children)if(!keep.has(child)){child.visible=false;hiddenShared.push(child);}
+  const inactiveMirrors=[];shell.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;if(o.userData.partRole==='static_mirror_placeholder'){o.visible=false;inactiveMirrors.push(o.name);}}});
+  shell.name='UNINSTALLED_MCL40_STRUCTURE_FIT_PREVIEW';car.add(shell);
+  const delta=new THREE.Vector3(-.68,.02,0),eye=new THREE.Vector3(.04,.94,0),look=new THREE.Vector3(5,.4,0),worldDelta=new THREE.Vector3(),worldEye=new THREE.Vector3(),worldLook=new THREE.Vector3(),up=new THREE.Vector3(),local=new THREE.Vector3();
+  const originalRender=game.renderer.render.bind(game.renderer);
+  game.renderer.render=function(scene,camera){
+   const main=scene===game.scene&&game.renderer.getRenderTarget()===null;
+   if(main){
+    // poseCockpit resets this every frame. Apply a car-local delta after that reset, then update all descendants.
+    car.updateMatrixWorld(true);rig.position.copy(car.position).add(worldDelta.copy(delta).applyQuaternion(car.quaternion));rig.quaternion.copy(car.quaternion);rig.updateMatrixWorld(true);
+    hiddenShared.forEach(o=>o.visible=false);rig.visible=true;
+    car.traverse(o=>{if(o.userData.wheel!==undefined)o.visible=true;});
+    camera.position.copy(worldEye.copy(eye).applyMatrix4(car.matrixWorld));camera.up.copy(up.set(0,1,0).transformDirection(car.matrixWorld));camera.lookAt(worldLook.copy(look).applyMatrix4(car.matrixWorld));camera.fov=60;camera.updateProjectionMatrix();camera.updateMatrixWorld(true);
+   }
+   const result=originalRender(scene,camera);
+   if(main){
+    mainPasses++;const wheels=[];car.traverse(o=>{if(o.userData.wheel!==undefined)wheels.push({wheel:o.userData.wheel,visible:o.visible});});
+    const cuffDistances=sleeves.map((sleeve,i)=>{const p=sleeve.geometry.attributes.position,center=new THREE.Vector3();for(let k=0;k<24;k++)center.add(new THREE.Vector3().fromBufferAttribute(p,24*25+k));sleeve.localToWorld(center.multiplyScalar(1/24));const target=rig.getObjectByName('driver-cuff-target-'+(i?'right':'left')).getWorldPosition(new THREE.Vector3());return center.distanceTo(target);});
+    lastMainPass={mainPasses,steeringDegrees:wheelSpin.rotation.x*180/Math.PI,cameraCarFrame:car.worldToLocal(local.copy(camera.position)).toArray(),hubCarFrame:car.worldToLocal(hub.getWorldPosition(local)).toArray(),rigDeltaCarFrame:car.worldToLocal(rig.getWorldPosition(local)).toArray(),cameraFov:camera.fov,staticSharedHidden:hiddenShared.every(o=>!o.visible),hiddenSharedChildren:hiddenShared.length,sourceBodyHidden:(()=>{let hidden=true;car.traverse(o=>{if(o.userData.carBody&&o.visible)hidden=false;});return hidden;})(),roadWheels:wheels,neutralGloves:[left.userData.gloveGeometry,right.userData.gloveGeometry],sleeveCuffDistancesM:cuffDistances,inactiveMirrors,glError:game.renderer.getContext().getError()};
+    window.mclarenInteriorPreview.lastMainPass=lastMainPass;
+   }
+   return result;
+  };
+  function setSteering(degrees){const value=Math.max(-180,Math.min(180,+degrees));game.sim.roadAngle=value/180*ApexGP.CAR.maxLock;document.querySelector('input').value=value;document.querySelector('output').value=value+'°';return value;}
+  Object.assign(window.mclarenInteriorPreview,{shell,car,rig,hub,wheelSpin,hiddenShared,inactiveMirrors,setSteering,pinScope:'Only actual cc360 exterior and frozen9718 shell are pinned; runtime helper versions may evolve.',scope:'UNINSTALLED actual-game fitting preview. Generic shared wheel, neutral hands and sleeves only; no measured proportions, live mirrors or clearance acceptance.'});
+  document.querySelectorAll('[data-angle]').forEach(button=>button.onclick=()=>setSteering(button.dataset.angle));document.querySelector('input').oninput=event=>setSteering(event.target.value);
+  // Force the existing cached sleeve solution to recompute with the changed hub, then return to center.
+  setSteering(.001);await frame();await frame();setSteering(0);await frame();await frame();
+  if(!lastMainPass)throw Error('No main game render captured');
+  ready=true;window.mclarenInteriorPreview.status='ready';document.body.dataset.ready='true';status.textContent=JSON.stringify({pins,eye:eye.toArray(),hub:[.55,.66,0],rigDelta:delta.toArray(),quality:game.state.quality,glError:lastMainPass.glError,limits:'Generic wheel/hands; no clearance or accuracy acceptance'},null,2);
+ }catch(error){window.mclarenInteriorPreview.status='fail';status.textContent='FAIL: '+error.message;document.body.dataset.ready='fail';console.error(error);}
+})();
+</script></html>

@@ -22,11 +22,11 @@ async (page, canvasOnly = false) => {
     check(await p.locator('#go').isEnabled(), 'Built page enables start after selected model loads');
     await p.getByRole('button', { name: /^Circuit / }).click({ noWaitAfter:true, timeout:60000 }); await ready('mclaren');
     check(await p.evaluate(() => uiGame.track.id === 'virel'), 'Built circuit rebuild retains McLaren');
-    await p.route('**/docs/vendor/f1-models/ferrari.glb', route => route.fulfill({status:503, body:'test unavailable'}));
+    await p.route('**/docs/vendor/f1-models/ferrari.glb*', route => route.fulfill({status:503, body:'test unavailable'}));
     await p.getByRole('button', { name: /^Team / }).click();
     await p.waitForFunction(() => document.getElementById('status').textContent.includes('Ferrari') && document.getElementById('go').disabled);
     check(await p.evaluate(() => uiGame.scene.getObjectByName('player-car').children.length === 0), 'Built page shows failed Ferrari load and blocks start without another car');
-    await p.unroute('**/docs/vendor/f1-models/ferrari.glb');
+    await p.unroute('**/docs/vendor/f1-models/ferrari.glb*');
     await p.getByRole('button', { name: /^Team / }).click(); await ready('redbull');
     await p.locator('#go').click(); await p.waitForFunction(() => uiTelemetry.phase === 'lights');
     check(await p.locator('#menu').isHidden(), 'Built page starts selected Red Bull');

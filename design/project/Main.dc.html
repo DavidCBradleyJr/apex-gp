@@ -9,10 +9,12 @@
 <script src="./vendor/Sky.js"></script>
 <script src="./vendor/postfx.js"></script>
 <script src="./vendor/car.js"></script>
-<script src="./vendor/f1-cars.js"></script>
+<script src="./vendor/f1-cars.js?v=team-garage-76"></script>
+<script src="./vendor/car-showroom.js?v=team-garage-76"></script>
 <script src="./vendor/monza-tree.js"></script>
 <script src="./vendor/driver-hands.js"></script>
-<script src="./game.js?v=ferrari-pov-2"></script>
+<script src="./vendor/neutral-driver-hands.js?v=team-garage-76"></script>
+<script src="./game.js?v=team-garage-76"></script>
 <script src="./overlay.js"></script>
 </head>
 <body>
@@ -65,6 +67,7 @@ a{color:#ff8a4c}a:hover{color:#ffb38a}
 <div style="font-size: 12px; color: #9aa3ad">Five AI cars; you start sixth. Tuck in behind a car for a slipstream.</div>
 </sc-if>
 <div class="agp-num" style="font-size: 14px; letter-spacing: 0.24em; color: #9aa3ad; font-weight: 700">CAR SETUP</div>
+<button class="agp-btn" type="button" onClick="{{ openGarage }}" style="min-height:48px;border:1px solid rgba(255,255,255,0.2);border-radius:10px;background:rgba(255,255,255,0.06);color:#f3f4f6;font:700 17px 'Barlow Condensed',sans-serif;letter-spacing:0.1em;cursor:pointer">CHOOSE YOUR TEAM CAR ›</button>
 <div style="display: flex; flex-direction: column; gap: 8px">
 <div style="font-size: 13px; color: #c3c9d1">Tyre compound</div>
 <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px">
@@ -120,7 +123,7 @@ a{color:#ff8a4c}a:hover{color:#ffb38a}
 <sc-for list="{{ controls }}" as="k" hint-placeholder-count="8">
 <div style="display: flex; justify-content: space-between; gap: 12px"><span>{{ k.what }}</span><span class="agp-num" style="font-size: 15px; color: #f3f4f6">{{ k.key }}</span></div>
 </sc-for>
-<div style="font-size: 12px; color: #9aa3ad">Gamepad: left stick steer, RT/LT throttle/brake, RB/LB gears, Y camera, X DRS, B overtake.</div>
+<div style="font-size: 12px; color: #9aa3ad">Gamepad: left stick steer, RT/LT throttle/brake, RB/LB gears, Y camera, X aero, B overtake.</div>
 </div>
 </div>
 </div>
@@ -182,7 +185,7 @@ a{color:#ff8a4c}a:hover{color:#ffb38a}
 <div class="agp-num" style="display: flex; justify-content: space-between; font-size: 14px; color: #9aa3ad; letter-spacing: 0.1em"><span>ERS</span><span style="color: {{ otColor }}">{{ otLabel }}</span></div>
 <div style="height: 10px; border-radius: 5px; background: #1e232b; overflow: hidden"><div style="height: 100%; width: {{ ersPct }}%; background: #f5c400"></div></div>
 <div style="display: flex; gap: 6px">
-<div class="agp-num" style="flex: 1; text-align: center; padding: 2px 0; border-radius: 6px; font-size: 15px; font-weight: 700; border: 1.5px solid {{ drsBorder }}; background: {{ drsBg }}; color: {{ drsColor }}">DRS</div>
+<div class="agp-num" style="flex: 1; text-align: center; padding: 2px 0; border-radius: 6px; font-size: 15px; font-weight: 700; border: 1.5px solid {{ drsBorder }}; background: {{ drsBg }}; color: {{ drsColor }}">AERO</div>
 <div class="agp-num" style="flex: 1; text-align: center; padding: 2px 0; border-radius: 6px; font-size: 15px; font-weight: 700; background: {{ tcBg }}; color: {{ tcColor }}">TC</div>
 <div class="agp-num" style="flex: 1; text-align: center; padding: 2px 0; border-radius: 6px; font-size: 15px; font-weight: 700; background: {{ absBg }}; color: {{ absColor }}">ABS</div>
 </div>
@@ -357,6 +360,15 @@ class Component extends DCLogic {
     super(props);
     this.state = { t: null, setup: { compound: 'soft', frontWing: 6, rearWing: 6, brakeBias: 57, tc: true, abs: true, autoGear: true, time: 'afternoon', line: 'full', ghost: true, mode: 'tt', laps: 3, skill: 'pro', track: 'kestrel', team: 'apex', camera: 0, engineEra: 'v6' }, map: null, error: '', ovl: this.loadOvl() };
     this.game = null; this.root = null; this.mapOn = false;
+    this.openGarage = () => {
+      if (!window.ApexGarage || !window.ApexGP) return;
+      if (!this.garage) this.garage = window.ApexGarage.create({ teams: window.ApexGP.TEAMS, onSelect: (id) => {
+        this.mapOn = false;
+        if (this.game) { this.game.team(id); this.game.overview(false, 0.16); }
+        this.setState({ setup: Object.assign({}, this.state.setup, { team: id }), t: null });
+      } });
+      this.garage.open(this.state.setup.team);
+    };
     this.toggleMap = () => { this.mapOn = !this.mapOn; if (this.game) this.game.overview(this.mapOn, 0.16); this.forceUpdate ? this.forceUpdate() : this.setState({}); };
     this.setRoot = (el) => { this.root = el; };
     this.setCanvas = (el) => {
@@ -434,7 +446,7 @@ class Component extends DCLogic {
     this.onFrontWing = num('frontWing'); this.onRearWing = num('rearWing'); this.onBias = num('brakeBias');
   }
   loadOvl() { try { const v = localStorage.getItem('apexgp.canvas.overlay'); if (OVL.includes(v)) return v; } catch (e) {} return 'inputs'; }
-  componentWillUnmount() { cancelAnimationFrame(this.inRaf); this.inRaf = 0; if (this.game) this.game.destroy(); }
+  componentWillUnmount() { cancelAnimationFrame(this.inRaf); this.inRaf = 0; if (this.garage) this.garage.destroy(); if (this.game) this.game.destroy(); }
   buildMap(tr) {
     let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
     for (let i = 0; i < tr.N; i++) { x0 = Math.min(x0, tr.px[i]); x1 = Math.max(x1, tr.px[i]); z0 = Math.min(z0, tr.pz[i]); z1 = Math.max(z1, tr.pz[i]); }
@@ -562,7 +574,7 @@ class Component extends DCLogic {
       accent, t, setup, compounds, toggles, aeroNote, compoundNote: notes[setup.compound],
       engineSound: era.label, engineNote: era.note + ' Sound only; car performance stays the same.', nextEngineSound: cyc('engineEra', eras.map(e => e.id)),
       isMenu: phase === 'menu', isDriving: phase === 'run' || phase === 'lights' || phase === 'paused' || phase === 'finished',
-      modes, isRaceSetup, raceOpts, sessionOpts, trackLine, trackNote: def.note + '. On the map: sectors in red, blue and yellow, DRS zones in green. C changes view while driving.', isRace: !!race, tower, mapDots, isFinished: phase === 'finished' && !!race,
+      modes, isRaceSetup, raceOpts, sessionOpts, trackLine, trackNote: def.note + '. On the map: sectors in red, blue and yellow, aero zones in green. C changes view while driving.', isRace: !!race, tower, mapDots, isFinished: phase === 'finished' && !!race,
       modeLine: (isRaceSetup ? 'RACE · ' + setup.laps + ' LAPS · 6 CARS' : 'TIME TRIAL') + ' · DRY · 26°C',
       resultTitle: race ? 'P' + race.pos + ' OF ' + race.n : '', resultLaps: race ? race.laps + ' LAPS' : '', isLights: phase === 'lights', isPaused: phase === 'paused',
       status: this.state.error || t.modelError || (!t.ready ? (t.modelLoading || 'Loading the car…') : 'Circuit loaded. Press Enter or Go to grid.'), startDisabled: !t.ready,
@@ -570,7 +582,7 @@ class Component extends DCLogic {
       openTel: this.openTel, closeTel: this.closeTel, clearBest: this.clearBest,
       controls: [
         { what: 'Throttle / brake', key: '↑ ↓  or  W S' }, { what: 'Steer', key: '← →  or  A D' }, { what: 'Shift up / down', key: 'E / Q' },
-        { what: 'DRS (in zones)', key: 'X' }, { what: 'ERS overtake', key: 'Space' }, { what: 'Camera', key: 'C' },
+        { what: 'Aero (in zones)', key: 'X' }, { what: 'ERS overtake', key: 'Space' }, { what: 'Camera', key: 'C' },
         { what: 'Racing line · ghost', key: 'L · G' }, { what: 'Lap telemetry', key: 'T' }, { what: 'Recover to track', key: 'R' }, { what: 'Pause · mute · effects', key: 'Esc · M · B' },
       ],
       lapLabel: race ? 'LAP ' + race.lap + '/' + race.laps + ' · P' + race.pos + (ord[race.pos] || 'TH') : t.lap === 0 ? 'START' : 'LAP ' + t.lap, invalidLabel: t.invalid ? 'INVALID' : '', invalidColor: '#ff8a80',
@@ -591,7 +603,7 @@ class Component extends DCLogic {
       startLights, lightsAria: lightsN + ' of 5 start lights on',
       hasReaction: phase === 'run' && !race && t.reaction !== null && t.reaction !== undefined && t.lap === 0, reaction: t.reaction ? t.reaction.toFixed(3) + ' s' : '',
       start: this.start, resume: this.resume, toMenu: this.toMenu, onFrontWing: this.onFrontWing, onRearWing: this.onRearWing, onBias: this.onBias,
-      setRoot: this.setRoot, setCanvas: this.setCanvas, setInputs: this.setInputs, onKeyDown: this.onKeyDown, onKeyUp: this.onKeyUp,
+      setRoot: this.setRoot, setCanvas: this.setCanvas, setInputs: this.setInputs, onKeyDown: this.onKeyDown, onKeyUp: this.onKeyUp, openGarage: this.openGarage,
     };
   }
 }

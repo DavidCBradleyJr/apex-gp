@@ -49,7 +49,7 @@ const WIZARD_STEPS = [
   ['brake', 'test', 'Check the brake', 'Release and press the brake again. Its bar should run from 0% to 100%, while the throttle stays released.'],
   ['up', 'button', 'Assign shift up', 'Pull and hold the right paddle, or press the button you want for shifting up.'],
   ['down', 'button', 'Assign shift down', 'Pull and hold the left paddle, or press the button you want for shifting down.'],
-  ['drs', 'button', 'Assign DRS', 'Press and hold the button you want to toggle DRS.'],
+  ['drs', 'button', 'Assign aero', 'Press and hold the button you want for drag reduction in the aero zones.'],
   ['overtake', 'button', 'Assign overtake', 'Press and hold the button you want to toggle ERS overtake.'],
   ['pause', 'button', 'Assign pause', 'Press and hold the button you want to pause the game.'],
   ['review', 'review', 'Test your rig', 'Try every control. Check the wheel direction, both pedal bars and the button indicators, then save.'],
@@ -288,7 +288,7 @@ class RigControls {
       }
       const buttons = make('div', '', parent); buttons.className = 'rig-button-preview';
       const chips = ['up', 'down', 'drs', 'overtake', 'pause'].map((key, i) => {
-        const el = make('span', ['Shift up', 'Shift down', 'DRS', 'Overtake', 'Pause'][i], buttons); return { key, el };
+        const el = make('span', ['Shift up', 'Shift down', 'Aero', 'Overtake', 'Pause'][i], buttons); return { key, el };
       });
       return (profile, devices) => {
         const raw = axis(profile.steer, devices), calibrated = valid(profile.steer, true) && raw !== null;
@@ -360,7 +360,7 @@ class RigControls {
       }
       fields.push({ select, key, type: 'axis' }); rows.push({ key, live, points });
     }
-    for (const [key, label] of [['up', 'Shift up'], ['down', 'Shift down'], ['drs', 'DRS'], ['overtake', 'Overtake'], ['pause', 'Pause']]) {
+    for (const [key, label] of [['up', 'Shift up'], ['down', 'Shift down'], ['drs', 'Aero'], ['overtake', 'Overtake'], ['pause', 'Pause']]) {
       const labelEl = make('label', label, manualRows), select = make('select', '', labelEl);
       select.onchange = () => { this.stop(); this.profile[key] = select.value ? JSON.parse(select.value) : null; this.save(); };
       fields.push({ select, key, type: 'button' });

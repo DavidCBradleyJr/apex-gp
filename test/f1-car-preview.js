@@ -131,8 +131,8 @@
           'sampled motion does not prove continuous clearance', 'frame counters include the track and other passes; not a performance benchmark'] };
       model.traverse(o => { if (o.isMesh && !o.userData.glow) report.meshes.push({ name: o.name,
         triangles: (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3,
-        texture: [o.material.map.image.width, o.material.map.image.height] }); });
-      assert(report.meshes.length === 5, 'mesh count changed');
+        texture: o.material.map ? [o.material.map.image.width, o.material.map.image.height] : null }); });
+      assert(report.meshes.length === (APEX_TEAM_CARS[team].meshCount ?? 5), 'mesh count changed');
       assert(report.meshes.reduce((n, m) => n + m.triangles, 0) === expectedTriangles, 'triangle count changed');
       if (pilotWheel) {
         let pilotTriangles = 0, pilotMeshes = 0;

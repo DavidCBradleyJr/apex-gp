@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Apex GP cockpit presentation check</title>
+<style>body{margin:0;background:#10131a;color:white;font:13px system-ui}canvas{display:block;width:100vw;height:100vh}pre{position:fixed;top:8px;left:8px;max-width:560px;max-height:45vh;overflow:auto;background:#10131ae8;padding:12px;white-space:pre-wrap}button{position:fixed;bottom:15px;left:15px;padding:12px}</style>
+<canvas id="c"></canvas><pre id="result">Loading cockpit…</pre><button id="check">Check all teams and steering locks</button>
+<script src="../vendor/three.min.js"></script><script src="../vendor/GLTFLoader.js"></script>
+<script src="../vendor/Sky.js"></script><script src="../vendor/postfx.js"></script>
+<script src="../vendor/car.js"></script><script src="../vendor/f1-cars.js"></script>
+<script src="../vendor/monza-tree.js"></script><script src="../vendor/driver-hands.js"></script><script src="../vendor/neutral-driver-hands.js"></script><script src="../src/game.js"></script>
+<script>
+let latestTelemetry;
+const parameters=new URLSearchParams(location.search);
+const team=parameters.get('team')||'mclaren';
+const quality=parameters.get('quality')==='2'?2:0;
+const game=ApexGP.create(document.querySelector('canvas'),{track:'kestrel',team,quality,onTelemetry:t=>latestTelemetry=t});
+game.begin({}); Object.assign(game.state,{phase:'paused',camMode:2,lineMode:0});
+const frame=()=>new Promise(requestAnimationFrame),output=document.querySelector('pre'),button=document.querySelector('button');
+const assert=(value,message)=>{if(!value)throw Error(message);};
+async function ready(id){
+ const deadline=performance.now()+45000;
+ while(performance.now()<deadline){
+  if(latestTelemetry&&latestTelemetry.modelError)throw Error(latestTelemetry.modelError);
+  const hand=game.scene.getObjectByName('driver-hand-left');
+  const expected=id==='ferrari'?'Original Ferrari grip':'Neutral dorsal badge correction';
+  if(latestTelemetry&&latestTelemetry.ready&&latestTelemetry.modelTeam===id&&hand&&hand.userData.gloveGeometry===expected)return;
+  await frame();
+ }
+ throw Error('Load timeout: '+id);
+}
+async function check(){
+ button.disabled=true; document.body.dataset.check='running';
+ try{
+  const samples=[];
+  for(const [id,name] of ApexGP.TEAMS){
+   output.textContent='Checking '+name+'…'; game.team(id); await ready(id); await frame();
+   const rig=game.scene.getObjectByName('shared-cockpit'),left=rig.getObjectByName('driver-hand-left'),right=rig.getObjectByName('driver-hand-right');
+   const labels=rig.getObjectByName('shared-wheel-control-labels');
+   let articulated;
+   const fittedDrivers={alpine:['a526-articulated-v1','Alpine A526 articulated steering'],racingbulls:['vcarb03-articulated-v1','Racing Bulls VCARB 03 articulated steering'],haas:['vf26-articulated-v1','Haas VF-26 articulated steering'],mclaren:['mcl40-articulated-v1','McLaren articulated steering'],audi:['r26-articulated-v1','Audi R26 articulated steering'],redbull:['rb22-articulated-v1','Red Bull RB22 articulated steering'],cadillac:['mac26-articulated-v1','Cadillac MAC-26 articulated steering'],aston:['amr26-articulated-v1','Aston Martin AMR26 articulated steering'],williams:['fw48-articulated-v1','Williams FW48 articulated steering']};
+   const [presentation,driverFit]=fittedDrivers[id]||[];
+   const profile=window.APEX_TEAM_CARS?.[id]?.fittedCockpit;
+   const expectedHash=profile?.part.sha256??window.APEX_TEAM_CARS?.[id]?.pov?.car.sha256;
+   let installed;
+   if(expectedHash){
+    const deadline=performance.now()+35000;
+    while(!installed&&performance.now()<deadline){
+     installed=game.scene.getObjectByName('team-pov-'+id);if(!installed)await frame();
+    }
+    const returnedHash=installed?.userData.carSha;
+    assert(returnedHash===expectedHash,'Selected '+id+' did not load its exact cockpit');
+    if(presentation&&profile?.presentation===presentation){
+     assert(installed.userData.driverFit===driverFit,'Wrong articulated driver for '+id);
+     articulated=installed;
+    }
+   }
+   assert(rig.userData.team===id,'Wrong shared-cockpit palette after team swap');
+   const artwork=id==='ferrari'?'Ferrari reference texture':'Neutral unbranded textile';
+   assert(left.userData.gloveArtwork===artwork&&right.userData.gloveArtwork===artwork,'Wrong glove artwork: '+id);
+   const geometry=id==='ferrari'?'Original Ferrari grip':'Neutral dorsal badge correction';
+   assert(left.userData.gloveGeometry===geometry&&right.userData.gloveGeometry===geometry,'Wrong glove geometry: '+id);
+   assert(!rig.getObjectByName('legacy-hands').visible,'Loading grip still visible: '+id);
+   assert(labels&&labels.parent===left.parent&&labels.material.map,'Control labels detached from steering frame');
+   let material;left.traverse(o=>{if(o.isMesh)material=o.material;});
+   const shader={uniforms:{},fragmentShader:'#include <map_fragment>'}; material.onBeforeCompile(shader);
+   assert(shader.uniforms.driverGloveNeutral.value===(id==='ferrari'?0:1),'Ferrari artwork enabled on wrong team');
+   assert(shader.uniforms.driverGloveFabric.value.isTexture,'Neutral cloth missing');
+   if(id==='mclaren'){
+    const expected=new THREE.Color(0xff8000).convertSRGBToLinear().multiplyScalar(.3);let matches=0;
+    rig.traverse(o=>{if(o.isMesh&&o.material.isMeshPhysicalMaterial&&o.material.vertexColors){const c=o.geometry.attributes.color;for(let i=0;i<c.count;i++)if(Math.abs(c.getX(i)-expected.r)+Math.abs(c.getY(i)-expected.g)+Math.abs(c.getZ(i)-expected.b)<1e-6)matches++;}});
+    assert(matches>100,'Papaya paint is not stored as correctly darkened linear colour');
+   }
+   const angles=[],nearCenter=[];
+   for(const angle of [-ApexGP.CAR.maxLock,-ApexGP.CAR.maxLock/180,0,ApexGP.CAR.maxLock/180,ApexGP.CAR.maxLock]){
+    game.sim.roadAngle=angle;await frame();await frame();
+    const expected=angle/ApexGP.CAR.maxLock*Math.PI;
+    assert(Math.abs(left.parent.rotation.x-expected)<1e-6,'Steering mismatch: '+id);
+    assert(labels.parent===right.parent,'Label/hand frame mismatch');
+    for(const side of ['left','right']){
+     const sleeve=articulated?.getObjectByName('MCL40_sleeve_'+side)||rig.getObjectByName('driver-sleeve-'+side);
+     const glove=articulated?.getObjectByName('MCL40_glove_'+side);
+     const target=glove?articulated.localToWorld(new THREE.Vector3(...glove.userData.cuff)):
+       rig.getObjectByName('driver-cuff-target-'+side).getWorldPosition(new THREE.Vector3());
+     const p=sleeve.geometry.attributes.position,center=new THREE.Vector3();
+     for(let k=0;k<24;k++)center.add(new THREE.Vector3().fromBufferAttribute(p,24*25+k));
+     sleeve.localToWorld(center.multiplyScalar(1/24));
+     // Ferrari displays its own separate articulated driver; this shared rig is intentionally hidden there.
+     if(id!=='ferrari')assert(center.distanceTo(target)<1e-5,'Sleeve detached: '+id);
+    }
+    const gl=game.renderer.getContext();assert(gl.getError()===gl.NO_ERROR,'WebGL error: '+id);
+    assert(!game.renderer.info.programs.some(p=>p.diagnostics&&p.diagnostics.runnable===false),'Shader compilation failed: '+id);
+    angles.push(expected);
+    if(id==='ferrari'&&Math.abs(expected)<=Math.PI/180+1e-9){
+     const vertices=[];game.scene.updateMatrixWorld(true);
+     for(const side of ['left','right']){
+      const glove=game.scene.getObjectByName('ferrari_'+side+'_glove_trial');assert(glove&&glove.isSkinnedMesh,'Detailed Ferrari hand missing');
+      glove.skeleton.update();const p=glove.geometry.attributes.position;
+      for(let j=0;j<20;j++){const i=Math.floor(j*(p.count-1)/19),v=new THREE.Vector3().fromBufferAttribute(p,i);glove.boneTransform(i,v);vertices.push(glove.localToWorld(v).toArray());}
+     }
+     nearCenter.push({wheelDegrees:expected*180/Math.PI,sourceFrame:game.scene.getObjectByName('team-pov-ferrari').userData.steeringFrame,vertices});
+    }
+   }
+   const target=game.cockpit.mirrorTarget,pixels=new Uint8Array(target.width*target.height*4);
+   assert(target.width===320&&target.height===64,'Low quality mirror budget differs');
+   game.renderer.readRenderTargetPixels(target,0,0,target.width,target.height,pixels);
+   const mirrorVariance=[];
+   for(let half=0;half<2;half++){
+    let sum=0,sumSquares=0,count=0;
+    for(let y=0;y<target.height;y++)for(let x=half*target.width/2;x<(half+1)*target.width/2;x++){
+     const k=(y*target.width+x)*4,value=(pixels[k]+pixels[k+1]+pixels[k+2])/3;sum+=value;sumSquares+=value*value;count++;
+    }
+    const variance=sumSquares/count-(sum/count)**2;assert(variance>1,'Mirror is blank: '+id+' half '+half);mirrorVariance.push(variance);
+   }
+   const centerContinuityMm=[];
+   for(let i=1;i<nearCenter.length;i++)centerContinuityMm.push(Math.max(...nearCenter[i].vertices.map((v,j)=>Math.hypot(...v.map((x,k)=>x-nearCenter[i-1].vertices[j][k]))))*1000);
+   samples.push({id,cockpitModelSha:installed?.userData.carSha??null,artwork,geometry,sleeve:rig.getObjectByName('driver-sleeve-left').material.color.getHexString(),angles,mirrorVariance,...(nearCenter.length?{nearCenter,centerContinuityMm}: {})});
+  }
+  game.team('mclaren');game.sim.roadAngle=0;await ready('mclaren');
+  output.textContent=JSON.stringify({status:'PASS',samples,limits:'Tested model identity, steering, hand fit and mirror rendering at sampled positions. Exact factory details and continuous clearance remain open.'},null,2);
+  document.body.dataset.check='pass';
+ }catch(error){output.textContent='FAIL: '+error.message;document.body.dataset.check='fail';console.error(error);}
+ finally{button.disabled=false;}
+}
+button.onclick=check;ready(team).then(()=>{output.textContent=(ApexGP.TEAMS.find(([id])=>id===team)?.[1]||team)+' cockpit ready. Run the all-team scene check.';if(new URLSearchParams(location.search).has('run'))check();}).catch(error=>output.textContent='FAIL: '+error.message);
+window.cockpitTestGame=game;
+</script></html>

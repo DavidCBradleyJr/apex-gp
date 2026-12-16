@@ -4,6 +4,36 @@
 
 A browser F1 sim (time trial and short races) on three made-up circuits: Kestrel Valley (4.2 km, flowing), Virel Park Autodrome (5.0 km, long straights and big stops) and Callow Heath (4.0 km, tight and technical). Three views, including a first-person cockpit with a working steering-wheel display and mirrors. It uses three.js r147, with synthesized audio and a hybrid recorded V12 voice.
 
+**Current local build.** Choose any of the eleven 2026 teams from the animated garage and drive from its team-specific cockpit with a working display and live mirrors. Audi has the Melbourne No. 27 nose, moving front and rear wings, wet-weather lights and distinct front and rear rims. Cadillac has the Melbourne No. 11 nose, moving front flaps and silver-rimmed wheels. Exact factory dimensions, finer cockpit details and parts of the exterior artwork remain open. [Current model package and evidence](assets/f1-2026/QUALIFICATION.md) · [Audi road wheels](assets/f1-2026/audi-r26-melbourne-road-wheel-study/README.md)
+
+Local garage update (2026-11-16): **Car setup → Choose your team car** opens a 3D turntable for all eleven teams plus Apex, with an animated reveal, team lighting, drag/keyboard rotation and four inspection views. Confirmation saves the selected racing car. Mobile layout, reduced motion, loading failure/retry and rapid team changes were checked in isolated Chrome. Shared cockpits now have team palettes and wheel control detail; switching away from Ferrari also correctly releases its animation mixer. [Current screenshots and verification](assets/f1-2026/evidence/current-review/README.md) distinguish these working features from the unfinished model accuracy work.
+
+The subsequent [model correction pass](assets/f1-2026/evidence/installed-corrections/README.md) replaces Ferrari's coarse exterior halo with the preserved smoother POV halo, retaining the surrounding original body and wheel data. Non-Ferrari shared gloves now use a local badge-relief correction. Cockpit colours are converted correctly, low graphics mirrors refresh, and cache versions cover scripts and model bytes. These are bounded corrections; the complete body/livery and dedicated interiors remain unfinished.
+
+November 17 refinements add an [authored Ferrari nose layer](assets/f1-2026/evidence/ferrari-nose-livery/README.md) with readable official sponsor vectors and an approximate number-16 trace. It is also [installed in Ferrari's dedicated POV car](assets/f1-2026/evidence/ferrari-pov-nose-livery/README.md); a later [edge correction](assets/f1-2026/decal-edge-refinement/README.md) removes the artificial rear white seam in both cars. [Red Bull's padded top-nose layer](assets/f1-2026/redbull-refinement/INSTALLATION.md) is installed for bounded decal legibility. [Ferrari wheel V4](assets/f1-2026/wheel-refinement/geometry-pilot/v4/INSTALLATION.md) is now installed with its exact paired LCD profile after independent review. [McLaren’s front F-sensor, local cap and nose legibility](assets/f1-2026/mclaren-nose-refinement/INSTALLATION.md) are also installed after bounded review. A later [DEWALT/by-Cisco artwork update](assets/f1-2026/mclaren-nose-refinement/artwork-v3-installation/INSTALLATION.md) preserves that geometry and restores two missing sponsor fields. Ferrari and McLaren have [separate carbon, tyre and rim material responses](assets/f1-2026/evidence/material-pilot/README.md), and [McLaren's shared cockpit rim and mirror housings](assets/f1-2026/evidence/cockpit-corrections/mclaren-paint-zones.md) are dark while the nose remains papaya. Wheel, dashboard, HUD, help and rig labels say AERO; the simplified drag-reduction behavior is unchanged. Script cache tags are `team-garage-18`. The [cover retopology](assets/f1-2026/ferrari-cover-retopo/README.md) and [McLaren cockpit fitting preview](assets/f1-2026/mclaren-interior/README.md) remain uninstalled. [Cadillac nose installation evidence](assets/f1-2026/cadillac-nose-installation/installation.json) separates bounded checks from unfinished full model/interior accuracy.
+
+The later [McLaren complete-wheel installation](assets/f1-2026/mclaren-wheel-installation/README.md) adds dry tyre/rim assemblies and the repaired DD9 rear junction while retaining the nose artwork and pivots. Qualified dry cockpit views use the source front wheels and an inferred suspension profile; wet retains the shared proxies. Player and AI receive their own compound print colour, with separately owned materials and a shared reference-counted mask sampler. A compositor correction also restores full resolution after Low-to-High quality changes. At that cache11 installation, McLaren was `39686dd1`, engine `c3b54866`, catalog `4b9e9d2e`, manifest `bad6447d`: 13 GLBs / 76,639,260 bytes. Fresh cache-11 podium, cockpit and nose/camera/swap matrices pass; [checkpoint](assets/f1-2026/mclaren-wheel-installation/checkpoint.json) and [freeze receipt](assets/f1-2026/mclaren-wheel-installation/freeze-receipt.json) pin the exact evidence. Earlier prototype/corner holds are superseded for this bounded installation. Wet exterior tread, full car accuracy and continuous/anatomical clearance remain unqualified.
+
+The [Cadillac launch-livery correction](assets/f1-2026/cadillac-livery-installation/README.md) is now installed after independent bounded review: black right upper flank, clean official crest/TWG, retaining the white opposite side. At its cache13 installation, Cadillac was `2c5e8eb3`, manifest `875abd54`, catalog `184abdaa`, engine `69c50dc5`, cache13:13GLBs/79,307,016bytes. A qualified ghost correction hides only two paint-support surfaces; normal player/AI decals and all original ghost body/wheels remain. Actual high-quality shadow/AI/ghost/garage checks, fresh twelve-choice matrices and McLaren regression checks pass. [Checkpoint](assets/f1-2026/cadillac-livery-installation/checkpoint.json) and [freeze](assets/f1-2026/cadillac-livery-installation/freeze-receipt.json) preserve the evidence. This is the February launch variant; nose/wing/fade/other marks and full accuracy remain unfinished.
+
+The reviewed [Audi upper-cover rings](assets/f1-2026/audi-rings-installation/README.md) are now installed: Audi `446b95c1`, manifest `c83eb260`, catalog `039cd7f4`, engine `52a5af2b`, cache14:13GLBs/82,218,840bytes. Only Audi model bytes change; a declared seven-leaf paint-support policy covers five exact car models so simplified ghosts preserve the physical car without filled decal patches. Audi?s 266 high-quality player/AI/ghost/garage checks pass, with a separate sampled visual review. Orange/placement, old source shadows and all remaining livery, shape and interior accuracy remain unfinished. [Installation receipt](assets/f1-2026/audi-rings-installation/installation.json) pins the paired change.
+
+Cadillac?s February launch nose now has its dark central field and an approximate white 11. Three explicit paint supports keep the physical ghost visible without filled decal surfaces. The new number passes actual player and AI shadow checks. The existing antenna overlaps part of the number, and the nose tip, wings and dedicated interior remain under development. [Installation and game captures](assets/f1-2026/cadillac-nose-installation/README.md).
+
+Aston Martin has readable Aramco sidepod lettering on both flanks in the local garage and game. The matched Bahrain study covers the flank colors and marks. The remaining wing shape and livery require further work. [Aston sidepod installation and evidence](assets/f1-2026/aston-sidepod-installation/README.md).
+
+The Alpine A526 now has readable BWT and MSC sidepod art on both sides in the local garage and on track. Body shape, wings and cockpit remain under development. [Alpine cache 17 installation](assets/f1-2026/alpine-sidepod-livery-study/README.md).
+
+The AMR26 has a two-blade rear wing with revised mounts and camera stays, and the FW48 has readable Atlassian, Komatsu and Barclays flank marks. The local package and the latest McLaren and Mercedes fit studies use D:. [Cache 18 update](assets/f1-2026/cache18-installation/README.md).
+
+Further uninstalled studies include the [Ferrari upper-body V5](assets/f1-2026/ferrari-upper-body-v5-study/README.md), [newer hand corrections](assets/f1-2026/hand-thenar-palm-rig-study/README.md), a [McLaren aft-needle refinement](assets/f1-2026/mclaren-nose-refinement/sensor-nose-v2-aft/pilot31/root-native-review.md), a [Mercedes cockpit shell](assets/f1-2026/mercedes-interior-pilot/root-native-review.md) and [shared sleeve motion](assets/f1-2026/sleeve-motion-pilot/README.md). Their separate reviews retain the visible shape, sponsor, sightline and anatomical limits. Passing structural or sampled-fit checks does not accept a complete car or interior.
+
+The user-approved [existing Tripo steering-wheel GLB export](assets/f1-2026/tripo-wheel-export/README.md) is now preserved locally with its receipt and four Blender inspection views. Its 74 separate parts are modelling inputs; generated lettering, rear hardware and the team control layout still need correction. The installed Ferrari V4 wheel remains in use.
+
+Project storage is physically `D:/OrcaWorkspaces/apex-gp/oscar`; the old C: workspace address is a directory junction. Generated assets, evidence, QA browser profiles and task TEMP/TMP use D:. Every file matched before the old C: data was removed; the verified move recovered about4.2GB on C:. Migration records live in `D:/CodexScratch/apex-gp-storage-move-2026-11-17/receipt.json`.
+
+Build on Windows or Unix with `node tools/build.mjs` (`build.sh` remains supported). This checkout lacks the historical production source archive. The build verifies all thirteen shipped GLBs against a pinned runtime manifest, with original-source validation used when the archive is present. Reviewed local derivatives retain and verify their original runtime source. See the [current qualification and correction queue](assets/f1-2026/QUALIFICATION.md). No new generation credits were spent; nothing was published.
+
 - `src/game.js` is the engine. It holds the track builder, the vehicle physics, timing, the renderer and audio. The physics covers per-wheel loads, aero, Pacejka-style tyres with temperature and wear, ABS/TC, an 8-speed gearbox, and ERS/DRS. This file is the source of truth.
 - `design/project/` holds the Claude Design canvas. `Main.dc.html` is the playable game UI and `Garage.dc.html` is the car sheet. The `game.js` in that folder is a copy, so run `cp src/game.js design/project/game.js` before republishing.
 - `assets/` holds the car concept image (Higgsfield GPT Image 2.6) and its 3D mesh (Tripo H3.1). `vendor/car.js` is that GLB encoded as base64.
@@ -32,17 +62,19 @@ for the rendered steering/sleeve check. The harness also accepts `time=7` and `w
 
 Canvas: https://claude.ai/artifact/38LXq1g63zdz5hrGHHrHb5
 
-Team-model production is tracked in [assets/f1-2026/BRIEF.md](assets/f1-2026/BRIEF.md)
+The following production-history notes refer to an absent source archive. Their old credit balances and hardware results are historical claims, not current account or runtime verification. Use the current installation records above.
+
+Team-model production was tracked in assets/f1-2026/BRIEF.md (historical path `assets/f1-2026/BRIEF.md`; absent from this checkout)
 and its `production.json` inventory. Official reference images are being collected
 there for eleven distinct team cars and detailed first-person cockpits with arms
 and hands, using Tripo Studio in the browser. All eleven distinct geometry and
 textured sources are preserved, with compact local atlases; see
-[exterior qualification](assets/f1-2026/EXTERIOR-QUALIFICATION.md). Cadillac's
+exterior qualification (historical path `assets/f1-2026/EXTERIOR-QUALIFICATION.md`; absent from this checkout). Cadillac's
 generated blue cast has a local black/white correction. All eleven teams now have
 prototypes with separate steering/rolling wheels and sampled Blender/actual-engine
 checks; see their `QUALIFICATION.md` files. Cadillac uses its neutral atlas and
 includes the separate rear rim pieces. The
-[eleven-team checkpoint](assets/f1-2026/evidence/eleven-prototype-checkpoint.json)
+eleven-team checkpoint (historical path `assets/f1-2026/evidence/eleven-prototype-checkpoint.json`; absent from this checkout)
 reconciles model/evidence hashes and preserved sources, maps and references.
 These are sampled mechanics checks; no new team car or accurate articulated POV
 is production accepted. Geometry/branding corrections, active aero and articulated
@@ -66,7 +98,7 @@ package, eleven-team browser, built/canvas UI, race and physics checks pass. One
 visible eight-second six-team race in actual Chrome on RTX 3090 Ti measured
 41.5 FPS (p95 frame interval34.3ms) at high quality and3146×1176; this is a short
 sample, not sustained or every-track qualification. Evidence and current hashes
-are in [the local integration record](assets/f1-2026/evidence/local-integration/README.md).
+are in the local integration record (historical path `assets/f1-2026/evidence/local-integration/README.md`; absent from this checkout).
 No commit, push or publication. To inspect McLaren with the current integrated
 loader, run `python3 tools/preview-f1-car.py`, serve the project root,
 and open `/.preview/mclaren.html`. Use `--team ferrari` and
@@ -76,12 +108,12 @@ Red Bull uses `--team redbull` and `/.preview/redbull.html` in the same tool.
 Ferrari's wheel-only pilot uses `--team ferrari --wheel-pilot` and the Ferrari
 page: sampled steering, camera framing and the live dashboard pass. It has no
 hands/arms and uses the existing generic cockpit; see
-[wheel qualification](assets/f1-2026/models/ferrari/pov/QUALIFICATION.md).
+wheel qualification (historical path `assets/f1-2026/models/ferrari/pov/QUALIFICATION.md`; absent from this checkout).
 The left-glove calibration rig has 17 bones and three clips verified in Blender
 and Three.js r147. Thumb/web deformation still fails usable-grip qualification;
-see [glove qualification](assets/f1-2026/models/ferrari/pov/glove/QUALIFICATION.md).
+see glove qualification (historical path `assets/f1-2026/models/ferrari/pov/glove/QUALIFICATION.md`; absent from this checkout).
 Use `python3 tools/preview-f1-glove.py` and `/.preview/ferrari-glove.html` to inspect it.
-The [fitted-glove revision](assets/f1-2026/models/ferrari/pov/glove/revision/QUALIFICATION.md)
+The fitted-glove revision (historical path `assets/f1-2026/models/ferrari/pov/glove/revision/QUALIFICATION.md`; absent from this checkout)
 has a separate rounded thumb and a one-mesh/17-bone rig verified in Blender and
 Three.js. Use `--revision` and `/.preview/ferrari-glove-revision.html`. Its thumb
 stress pose and actual wheel grip remain unaccepted.
@@ -147,7 +179,7 @@ colour master and2K derivative. Its17-bone curved rig passes sampled Blender and
 Three.js r147/RTX3090Ti clip checks; stronger curl deformation and both actual
 wheel-fit trials remain unaccepted. Reproduce with
 `python3 tools/preview-f1-glove.py --grip-pose`; see
-[grip qualification](assets/f1-2026/models/ferrari/pov/glove/grip-pose/QUALIFICATION.md).
+grip qualification (historical path `assets/f1-2026/models/ferrari/pov/glove/grip-pose/QUALIFICATION.md`; absent from this checkout).
 Current additional allowance:330/3,000 spent,2,670 remaining; total F1 spend1,410;
 wallet23,560, no paid jobs pending. Earlier checkpoint totals above are historical.
 

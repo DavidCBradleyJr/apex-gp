@@ -1,0 +1,31 @@
+// Exercise the actual cockpit release path with the bundled Three.js animation mixer.
+// Covers the Ferrari -> another-team swap and repeated/during-load cleanup.
+const assert = require('assert'), fs = require('fs'), path = require('path'), vm = require('vm');
+const THREE = require('../vendor/three.min.js');
+const source = fs.readFileSync(path.join(__dirname, '../src/game.js'), 'utf8');
+const start = source.indexOf('  function releaseTeamPov() {'), end = source.indexOf('  function livePovSurface(', start);
+assert(start >= 0 && end > start, 'Cockpit release function missing');
+const parent = new THREE.Group(), driver = new THREE.Group(), group = new THREE.Group();
+parent.add(group); group.add(driver);
+const mixer = new THREE.AnimationMixer(driver);
+const clip = new THREE.AnimationClip('steering', 1, [new THREE.NumberKeyframeTrack('.position[x]', [0, 1], [0, 1])]);
+const action = mixer.clipAction(clip).play(); mixer.setTime(.5);
+assert(action.isScheduled(), 'Actual steering animation was not active');
+let aborts = 0, geometries = 0, materials = 0, models = 0;
+const surface = new THREE.Object3D(); group.add(surface);
+surface.geometry = { dispose() { geometries++; } };
+surface.material = { dispose() { materials++; } };
+const holder = { group, driver, mixer, assets: [driver], surfaces: [surface], controller: { abort() { aborts++; } } };
+const context = { teamPov: holder, disposeCarTemplate(model) { assert.strictEqual(model, driver); models++; } };
+vm.createContext(context); vm.runInContext(source.slice(start, end), context);
+context.releaseTeamPov();
+assert.strictEqual(context.teamPov, null);
+assert.strictEqual(group.parent, null); assert.strictEqual(surface.parent, null);
+assert.strictEqual(mixer.stats.actions.inUse, 0); assert.strictEqual(mixer.stats.actions.total, 0);
+assert.strictEqual(mixer.stats.bindings.total, 0); assert.strictEqual(holder.assets.length, 0);
+assert.deepStrictEqual([aborts, geometries, materials, models], [1, 1, 1, 1]);
+context.releaseTeamPov();
+assert.deepStrictEqual([aborts, geometries, materials, models], [1, 1, 1, 1], 'Repeated release double-freed resources');
+context.teamPov = { controller: { abort() { aborts++; } }, surfaces: [], assets: [] };
+context.releaseTeamPov(); assert.strictEqual(aborts, 2, 'Loading cockpit request was not aborted');
+console.log('POV cleanup PASS: actual Three.js mixer stopped/uncached, assets freed once, in-flight request aborted.');
