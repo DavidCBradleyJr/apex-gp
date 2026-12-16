@@ -4,7 +4,7 @@
   "branch": "feat/redbull-cockpit",
   "date": "2026-12-16",
   "purpose": "Improve the Red Bull RB22 first-person cockpit using Blender",
-  "status": "Parts A-E built and reviewed in Blender from the game camera; GLB not yet installed into vendor/ (waiting on owner approval for the installer).",
+  "status": "Installed in the game (vendor/f1-models/redbull-pov-fit.glb) on feat/redbull-cockpit.",
   "source": {
     "original": "source/redbull-pov-fit-original.glb",
     "sha256": "32b8f73c81765d8761abc2ddd0d8cf5ae8889fd37590f832c25bfd65eab50cba",
@@ -58,7 +58,7 @@
       "id": "D",
       "name": "materials",
       "script": "blender/part_materials.py",
-      "summary": "Unified matte navy paint sampled from the exterior livery, near-black clearcoated carbon, warm charcoal sheen fabric pads; materials 46 -> 42.",
+      "summary": "Unified matte navy paint sampled from the exterior livery, near-black clearcoated carbon, warm charcoal sheen fabric pads; materials 46 -> 42. Gloss tuned after an in-game check: carbon roughness 0.6 with clearcoat 0.35/0.22, paint roughness 0.7 with clearcoat 0.1/0.4, because the game environment map washed full clearcoat to grey.",
       "deltaTriangles": 0,
       "status": "accepted"
     },
@@ -71,7 +71,20 @@
       "status": "accepted"
     }
   ],
-  "exports": [],
+  "exports": [
+    {
+      "date": "2026-12-16",
+      "parts": "halo,tub,mirrors,materials",
+      "sha256": "ebc0598c3afbb699f35f3c0ffb1babcff4210cb89db1e786fed58db8c7310a1f",
+      "bytes": 3700108,
+      "meshes": 156,
+      "renderPrimitives": 162,
+      "triangles": 46022,
+      "materials": 42,
+      "installedBy": "tools/install-redbull-pov.mjs",
+      "localSource": "assets/f1-2026/redbull-rb22-front-aero-study/rb22-pov-blender.glb (gitignored)"
+    }
+  ],
   "recipe": {
     "build": "blender/build.py (Blender 5.3; parts listed in PARTS or RB22_PARTS)",
     "verify": "../../tools/verify-redbull-pov.mjs",
@@ -82,10 +95,30 @@
     "parts": "halo,tub,mirrors,materials",
     "triangles": 46022,
     "materials": 42,
-    "bytes": "~3.70 MB",
+    "bytes": 3700108,
     "extensionsUsed": [
       "KHR_materials_clearcoat",
       "KHR_materials_sheen"
+    ]
+  },
+  "verification": {
+    "date": "2026-12-16",
+    "passed": [
+      "tools/verify-redbull-pov.mjs (0 failed)",
+      "prepare-f1-package --check",
+      "team-models-test",
+      "redbull-nose-test",
+      "f1-package-build-test",
+      "f1-package-pov-overrides-test",
+      "f1-reviewed-pov-profile-test",
+      "pov-release-test",
+      "driver-assets-test",
+      "neutral-gloves-test",
+      "f1-paint-supports-test",
+      "test/cockpit-presentation.html all 12 teams PASS (load timeout raised to 600 s in-page because the hidden browser pane ran at ~8 fps)"
+    ],
+    "knownPreExisting": [
+      "play.html check=driver reports \"sleeve detached from cuff\" for Red Bull before and after: it checks the shared hand rig, which articulated cockpits hide"
     ]
   }
 }

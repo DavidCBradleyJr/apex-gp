@@ -29,8 +29,8 @@ def apply(ctx):
     log = {"merged": []}
     # --- paint: one material
     paint = bpy.data.materials["RB22_tub_paint"]
-    setp(bsdf("RB22_tub_paint"), **{"Base Color": lin(PAINT), "Roughness": 0.55, "Metallic": 0.0,
-                                    "Coat Weight": 0.15, "Coat Roughness": 0.35})
+    setp(bsdf("RB22_tub_paint"), **{"Base Color": lin(PAINT), "Roughness": 0.7, "Metallic": 0.0,
+                                    "Coat Weight": 0.1, "Coat Roughness": 0.4})
     for ob in bpy.data.objects:
         if ob.type != "MESH":
             continue
@@ -39,9 +39,9 @@ def apply(ctx):
                 log["merged"].append("%s: %s -> RB22_tub_paint" % (ob.name, s.material.name))
                 s.material = paint
     # --- carbon (textured tub carbon, untextured halo carbon share one look)
-    setp(bsdf("RB22_tub_carbon"), **{"Roughness": 0.35, "Metallic": 0.0, "Coat Weight": 1.0, "Coat Roughness": 0.08})
-    setp(bsdf("RB22_halo_carbon"), **{"Base Color": lin(CARBON_UNTEX), "Roughness": 0.35, "Metallic": 0.0,
-                                      "Coat Weight": 1.0, "Coat Roughness": 0.08})
+    setp(bsdf("RB22_tub_carbon"), **{"Roughness": 0.6, "Metallic": 0.0, "Coat Weight": 0.35, "Coat Roughness": 0.22})
+    setp(bsdf("RB22_halo_carbon"), **{"Base Color": lin(CARBON_UNTEX), "Roughness": 0.6, "Metallic": 0.0,
+                                      "Coat Weight": 0.35, "Coat Roughness": 0.22})
     # rim/deck carbon return has no UVs (exporter would emit texCoord -1): use the untextured carbon with the same look
     for ob in bpy.data.objects:
         if ob.type == "MESH" and ob.name.startswith("RB22_outer_blue_shoulder_"):

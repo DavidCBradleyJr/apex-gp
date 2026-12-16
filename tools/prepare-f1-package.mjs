@@ -284,7 +284,7 @@ function addFittedCockpits(assets,catalog,manifest,files,mclarenAero,astonAero,c
     } else if(redbull) {
       assert.equal(profile.forwardContext,'rb22-source-front-v1');
       assert.equal(profile.exteriorSha256,'9b637d5ebb22bfd2a0969d4000dd8923902aa739665f8bb24113c8ce1069aa41');
-      assert.equal(part.sha256,'32b8f73c81765d8761abc2ddd0d8cf5ae8889fd37590f832c25bfd65eab50cba');
+      assert.equal(part.sha256,'ebc0598c3afbb699f35f3c0ffb1babcff4210cb89db1e786fed58db8c7310a1f');
       assert.deepEqual(profile.wheelHub,[.52,.758,0]);
       assert.equal(profile.rakeZ,-.28);
       for(const name of ['RB22_original_forward_body','RB22_original_nose_livery']) assert(doc.nodes.some(n=>n.name===name&&n.mesh!==undefined));
