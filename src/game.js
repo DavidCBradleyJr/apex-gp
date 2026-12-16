@@ -659,14 +659,14 @@ class Race {
   }
   // AI decision: where to sit relative to the racing line, and how fast the car ahead lets us go
   drive(me) {
-    const sim = me.sim, tr = this.track, corner = tr.corner[sim.idx], X = globalThis.AIX || {};
+    const sim = me.sim, tr = this.track, corner = tr.corner[sim.idx];
     let vCap = 1e9, paceCap = 9, passing = false;
     // gap to keep behind a car: close on an open straight (that is where the tow and DRS earn a pass), wider braking for or
     // driving through a corner, where a small difference in braking turns into a shunt
     const ahead = tr.line.v[(sim.idx + Math.round((20 + 1.2 * sim.speed) / tr.ds)) % tr.N] * me.pace;
-    const tight = corner ? 1 : clamp((sim.speed - ahead - 3) / 8, 0, 1), keep = 8 + (X.hw === undefined ? 0.15 : X.hw) * sim.speed * tight;
+    const tight = corner ? 1 : clamp((sim.speed - ahead - 3) / 8, 0, 1), keep = 8 + 0.06 * sim.speed * tight;
     let bend = 0; for (let q = -5; q < 20; q += 5) bend = Math.max(bend, Math.abs(tr.line.k[(sim.idx + q + tr.N) % tr.N]));
-    const open = bend < (X.pk || 1 / 280); // road to go round on: straight enough here and just ahead
+    const open = bend < 0.006; // road to go round on: straight enough here and just ahead
     const blocks = [], level = []; // lateral road already taken by other cars (centre d): our line must not run through it
     for (const o of this.cars) {
       if (o === me) continue;
@@ -674,7 +674,7 @@ class Race {
       if (gap <= -8 || gap >= 45) continue;
       // in our path: carry only as much extra speed as the gap lets us shed again
       if (gap > 0 && Math.abs(lat) < 2.2) {
-        vCap = Math.min(vCap, o.sim.speed + Math.sqrt((X.dec || 8) * Math.max(gap - keep, 0)) - (gap < keep - 1 ? 2 : 0));
+        vCap = Math.min(vCap, o.sim.speed + Math.sqrt(12 * Math.max(gap - keep, 0)) - (gap < keep - 1 ? 2 : 0));
         // both cars brake at the limit, so closing speed cannot be shed in a braking zone: brake where the car ahead brakes
         // (a human ahead is assumed to brake early)
         paceCap = Math.min(paceCap, (o.ai || o.finished ? o.curPace : 0.8) + Math.max(gap - 8, 0) / 100);
@@ -705,7 +705,6 @@ class Race {
       }
       wantD = best;
     }
-    me.dbg = { wantD, blocks, line: tr.line.off[j] };
     const want = wantD === null ? 0 : wantD - tr.line.off[j];
     me.off += clamp(want - me.off, -4.5 / 240, 4.5 / 240);
     const pace = me.curPace = Math.min(paceCap, me.pace * (corner ? 1 - 0.03 * Math.min(Math.abs(me.off), 4) : 1) * (me.finished ? 0.75 : 1)); // off-line in a corner means a tighter, slower arc
