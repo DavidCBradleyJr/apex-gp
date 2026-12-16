@@ -502,6 +502,7 @@ function capTubeEnd(T, tube, tubular, radial) {
 // Tripo race glove (vendor/cockpit-gloves.js): parsed once, geometry and textures shared by every cockpit; each cockpit tints its own material.
 // Local frame: +Y grip axis (towards the cuff), +Z radial direction to the cuff, +X = Y x Z; a right hand (the left glove is mirrored with scale.x = -1).
 let cockpitGloveAsset = null;
+const TRIPO_GLOVE_STATION = .5; // fraction along the side grip; the procedural seat is .31
 function loadCockpitGlove(T) {
   if (cockpitGloveAsset) return cockpitGloveAsset;
   const data = root.COCKPIT_GLOVE_GLB, info = root.COCKPIT_GLOVE_INFO;
@@ -674,9 +675,10 @@ function createDriver(T, group, spin, stockDashboard, suitMaterial, gloveShades 
     for (const { side, glove: group } of arms) {
       const hand = seatedHands.get(side);
       if (!hand || !hand.seat) continue;
-      const section = gripFrameOf(T, hand.seat.rail).section(hand.seat.station);
+      // The Tripo glove holds the middle of each side grip, lower than the procedural seat; keep the wrist direction from the seat.
+      const frame = gripFrameOf(T, hand.seat.rail), seat = frame.section(hand.seat.station), section = frame.section(TRIPO_GLOVE_STATION);
       const y = section.axial.clone().normalize();
-      const toCuff = hand.wrist.clone().sub(section.c);
+      const toCuff = hand.wrist.clone().sub(seat.c);
       const z = toCuff.addScaledVector(y, -toCuff.dot(y)).normalize();
       const x = new T.Vector3().crossVectors(y, z);
       const mesh = new T.Mesh(asset.geometry, tripoMaterial);
