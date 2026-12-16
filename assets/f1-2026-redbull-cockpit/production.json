@@ -1,0 +1,91 @@
+{
+  "schema": 1,
+  "asset": "redbull-pov-fit.glb",
+  "branch": "feat/redbull-cockpit",
+  "date": "2026-12-16",
+  "purpose": "Improve the Red Bull RB22 first-person cockpit using Blender",
+  "status": "Parts A-E built and reviewed in Blender from the game camera; GLB not yet installed into vendor/ (waiting on owner approval for the installer).",
+  "source": {
+    "original": "source/redbull-pov-fit-original.glb",
+    "sha256": "32b8f73c81765d8761abc2ddd0d8cf5ae8889fd37590f832c25bfd65eab50cba",
+    "bytes": 4338048,
+    "renderPrimitives": 156,
+    "triangles": 36538,
+    "materials": 42,
+    "images": 4,
+    "note": "Byte-identical copy of vendor/f1-models/redbull-pov-fit.glb at branch start"
+  },
+  "budgets": {
+    "maxTriangles": 55000,
+    "maxBytes": 6000000,
+    "maxMaterials": 48,
+    "maxNewTextures": 2,
+    "maxTextureSize": 2048,
+    "tripoCreditCap": 1000,
+    "tripoReserveApproved": 150
+  },
+  "tripoJobs": [],
+  "tripoCreditsSpent": 0,
+  "parts": [
+    {
+      "id": "A",
+      "name": "halo",
+      "script": "blender/part_halo.py",
+      "summary": "Flattened 96x68 mm aero-section hoop on the original centreline, blade pylon with flares, paint top/carbon underside. Halo+pylon screen coverage 167,159 -> 141,808 px.",
+      "deltaTriangles": 2120,
+      "status": "accepted"
+    },
+    {
+      "id": "B",
+      "name": "tub",
+      "script": "blender/part_tub.py",
+      "summary": "Curved carbon inner walls, moulded seamed side pads, rolled painted rim, crowned front deck, dished carbon bulkhead/cowl; one generated 1024^2 carbon weave JPEG.",
+      "deltaTriangles": 5660,
+      "newTextures": [
+        "blender/textures/rb22_tub_carbon_weave.jpg"
+      ],
+      "status": "accepted"
+    },
+    {
+      "id": "C",
+      "name": "mirrors",
+      "script": "blender/part_mirrors.py",
+      "summary": "Teardrop mirror pods, thin rubber bezel, 3:1 aerofoil stalks; live mirror faces untouched (glass visible px 12,000 -> 13,236, unobstructed).",
+      "deltaTriangles": 1704,
+      "status": "accepted"
+    },
+    {
+      "id": "D",
+      "name": "materials",
+      "script": "blender/part_materials.py",
+      "summary": "Unified matte navy paint sampled from the exterior livery, near-black clearcoated carbon, warm charcoal sheen fabric pads; materials 46 -> 42.",
+      "deltaTriangles": 0,
+      "status": "accepted"
+    },
+    {
+      "id": "E",
+      "name": "gloves-sleeves",
+      "script": "src/game.js (ARTICULATED_COCKPITS.redbull gloveStyle/sleeveStyle, mcl40Motion.createDriver)",
+      "summary": "Red Bull-only procedural glove/sleeve materials: navy back, charcoal grip, red/yellow cuff bands, navy suit sleeves. No logos. Other teams unchanged.",
+      "deltaTriangles": 0,
+      "status": "accepted"
+    }
+  ],
+  "exports": [],
+  "recipe": {
+    "build": "blender/build.py (Blender 5.3; parts listed in PARTS or RB22_PARTS)",
+    "verify": "../../tools/verify-redbull-pov.mjs",
+    "output": "out/redbull-pov-fit.glb (gitignored; copy to vendor/f1-models/ when a part is accepted)"
+  },
+  "tripoNote": "No Tripo generation was needed: every part was hard-surface fitted geometry or procedural material work, modelled in Blender or code at zero credit cost.",
+  "latestBuild": {
+    "parts": "halo,tub,mirrors,materials",
+    "triangles": 46022,
+    "materials": 42,
+    "bytes": "~3.70 MB",
+    "extensionsUsed": [
+      "KHR_materials_clearcoat",
+      "KHR_materials_sheen"
+    ]
+  }
+}
