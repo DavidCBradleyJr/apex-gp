@@ -127,11 +127,11 @@ Drawn from the newest checkpoints at the top of HANDOVER-HISTORY.md (2026-11-13)
 
 ## Owner's standing constraints
 
-- Everything stays fictional: no real team, driver, sponsor or circuit names or liveries.
+- ~~Everything stays fictional: no real team, driver, sponsor or circuit names or liveries.~~ **Superseded 2026-12-16 by the owner:** it should be just like F1. It is a non-commercial fun game, so real circuits, teams, drivers, sponsors and liveries are welcome.
 - No new paid generations without asking me.
 - Don't commit or push unless I ask.
 
-The full original brief is in HANDOVER-HISTORY.md, under "What I want from you". Note: the first constraint conflicts with later work, which includes the eleven real team models and the real-layout Monza, Silverstone and Bahrain tracks (see `README.md`). Confirm with the owner before applying it.
+The full original brief is in HANDOVER-HISTORY.md, under "What I want from you".
 
 ## History
 
